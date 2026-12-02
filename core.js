@@ -37,7 +37,7 @@ function fmtTime(d){ d=new Date(d); return `${pad(d.getHours())}:${pad(d.getMinu
 const todayName = () => HARI[new Date().getDay()];
 const sameDay = (a,b) => { a=new Date(a); b=new Date(b); return a.toDateString()===b.toDateString(); };
 const scheduledOn = (c,day) => String(c.hari||'').split('/').map(s=>s.trim().toLowerCase()).includes(day.toLowerCase());
-function visitedToday(c){ return S.visits.some(v=>v.customerId===c.id && sameDay(v.time,Date.now())); }
+function visitedToday(c){ const t=S.visits.filter(v=>v.customerId===c.id && sameDay(v.time,Date.now())); return t.length>0 && !t.some(v=>v.status==='in'); }
 
 let toastT;
 function toast(msg,ms=2600){ const t=$('#toast'); t.textContent=msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.add('hidden'),ms); }

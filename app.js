@@ -169,7 +169,7 @@ let drawList=null;
 function renderRoute(v){
   const day=todayName(); const list=myCustomers();
   const sched=list.filter(c=>scheduledOn(c,day));
-  const doneIds=new Set(S.visits.filter(x=>sameDay(x.time,Date.now())).map(x=>x.customerId));
+  const doneIds=new Set(S.visits.filter(x=>sameDay(x.time,Date.now())&&x.status!=='in').map(x=>x.customerId));
   v.innerHTML=`<h1>Pelanggan</h1><div class="sub" style="margin-bottom:12px">${list.length} pelanggan · jadwal hari ${day}: ${sched.length}</div>
   <div class="glass card gps" id="gpscard"></div>
   <div class="glass search">${IC.search}<input id="q" placeholder="Cari pelanggan…" value="${esc(S.q)}"></div>
@@ -288,7 +288,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.5 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.6 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -500,7 +500,7 @@ const toggle=(id,t,d,on)=>`<div class="setrow"><div><b>${t}</b><div class="sub" 
 
 /* ---------------- shared: map ---------------- */
 function renderMapCommon(v, custs, todayVisits, sup){
-  const day=todayName(); const doneIds=new Set(todayVisits.map(x=>x.customerId));
+  const day=todayName(); const doneIds=new Set(todayVisits.filter(x=>x.status!=='in').map(x=>x.customerId));
   v.innerHTML=`<div class="row between"><div><h1>Peta</h1><div class="sub"><span style="color:#f472b6">●</span> Rute hari ini &nbsp;<span style="color:#34d399">●</span> Sudah dikunjungi &nbsp;<span style="color:#93c5fd">●</span> Lainnya${sup?' &nbsp;<span style="color:#fbbf24">◆</span> Titik check-in':''}</div></div>
     <button class="iconbtn glass" id="meBtn">${IC.target}</button></div><div class="glass mapwrap"><div id="bigmap"></div></div>`;
   const withLoc=custs.filter(hasLoc);
