@@ -1,5 +1,5 @@
-# GeoVisit Sales
+# GeoVisit Sales v2
 
-Aplikasi kunjungan sales dengan auto geotag (PWA). Buka di Safari iPhone lalu pilih *Share › Add to Home Screen*.
+Aplikasi kunjungan sales dengan auto geotag, login Supervisor & Sales (Firebase).
 
 Link aplikasi: https://remotedesktopdf.github.io/geovisit-sales/

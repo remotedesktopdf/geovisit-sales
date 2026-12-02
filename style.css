@@ -165,3 +165,29 @@ select.input option{color:#111}
 @keyframes spin{to{transform:rotate(360deg)}}
 
 .toast{position:fixed;z-index:60;left:50%;transform:translateX(-50%);top:calc(16px + var(--safe-t));padding:12px 18px;border-radius:18px;font-size:14px;font-weight:600;max-width:90vw;animation:fade .25s;background:linear-gradient(135deg,rgba(80,50,160,.85),rgba(40,30,100,.85))}
+
+/* ---------- v2: login, roles ---------- */
+.login{min-height:calc(100vh - 60px);display:grid;place-items:center;padding:20px 0}
+.login-card{width:100%;max-width:400px;padding:28px 22px}
+.login-logo{display:block;width:76px;height:76px;border-radius:22px;margin:0 auto 10px;box-shadow:0 10px 30px rgba(168,85,247,.5)}
+#tabbar .brand span{display:flex;flex-direction:column;line-height:1.1}
+#tabbar .brand small{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.5px;text-transform:uppercase}
+.kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:16px}
+@media (min-width:900px){.kpis{grid-template-columns:repeat(4,1fr)}}
+.stat small{font-size:15px;opacity:.6}
+.avatar.off{background:rgba(255,255,255,.18);opacity:.6}
+.ck-pin{width:30px;height:30px;border-radius:50% 50% 50% 4px;transform:rotate(-45deg);background:linear-gradient(135deg,#fbbf24,#f97316);border:2px solid #fff;display:grid;place-items:center;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.ck-pin{font-size:10px;font-weight:800;color:#fff}
+.ck-pin.bad{background:linear-gradient(135deg,#fb7185,#e11d48)}
+/* sales hero — tampilan lapangan */
+body[data-role="sales"] .bg{background:linear-gradient(160deg,#2b0f3f 0%,#4a1450 45%,#0c2b4b 100%)}
+.hero{padding:20px 18px 18px;border-radius:28px;background:linear-gradient(135deg,rgba(255,95,162,.55),rgba(168,85,247,.45) 55%,rgba(56,189,248,.45));margin-bottom:12px}
+.hero-name{font-size:27px;font-weight:800;letter-spacing:-.4px;margin:2px 0}
+.hero-btn{margin-top:16px;padding:16px;background:rgba(255,255,255,.95);color:#5b21b6;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.hero-btn svg{stroke:#7c3aed}
+.ring{position:relative;width:86px;height:86px;flex:none}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring .rbg{fill:none;stroke:rgba(255,255,255,.25);stroke-width:9}
+.ring .rfg{fill:none;stroke:#fff;stroke-width:9;stroke-linecap:round;transition:stroke-dashoffset .6s}
+.ring>div{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+.ring b{font-size:18px}.ring span{font-size:10.5px;opacity:.85}

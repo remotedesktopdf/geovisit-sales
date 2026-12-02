@@ -1,394 +1,331 @@
-/* GeoVisit Sales — aplikasi kunjungan sales dengan auto geotag
-   Semua data disimpan lokal di perangkat (IndexedDB). Geocoding: OpenStreetMap Nominatim (gratis). */
+/* GeoVisit Sales v2 — login Supervisor & Sales, data tersinkron via Firebase (Auth + Firestore) */
 'use strict';
 
-const HARI = ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
-const BULAN = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
-const HASIL = ['Order','Tidak Order','Tagih / Penagihan','Promosi','Lainnya'];
-const IC = {
-  pin:'<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.6"/></svg>',
-  cam:'<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.8"/></svg>',
-  phone:'<svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
-  nav:'<svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2-8z"/></svg>',
-  wa:'<svg viewBox="0 0 24 24"><path d="M3.5 20.5 5 16a8.5 8.5 0 1 1 3 3z"/><path d="M9 9.5c.5 2.5 2.5 4.5 5 5l1.2-1.2 2 .8-.5 1.7c-4 .5-8.5-4-8-8l1.7-.5.8 2z"/></svg>',
-  x:'<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-  back:'<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
-  flip:'<svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2"/><path d="M20 4v4h-4M4 20v-4h4"/></svg>',
-  search:'<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
-  dl:'<svg viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>',
-  target:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
-  check:'<svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>',
-  up:'<svg viewBox="0 0 24 24"><path d="M12 20V9m-5 5 5-5 5 5M5 4h14"/></svg>',
-};
+const USER_DOMAIN = '@user.geovisit';   // username tanpa email → username@user.geovisit
+const GEO_DEFAULTS = { radius:100, strict:true, maxAccuracy:50, allowFront:false, requireNote:false, requirePhoto:true, watermark:'GeoVisit', companyName:'', salesSeeAll:true, salesAddCustomer:true };
+let SET = { ...GEO_DEFAULTS, autoGallery:true };
+try{ SET.autoGallery = localStorage.getItem('gv_gallery')!=='0'; }catch(e){}
 
-/* ---------------- settings ---------------- */
-const defaults = {salesName:'', radius:100, strict:true, autoGallery:true};
-function loadSettings(){ try{ return Object.assign({}, defaults, JSON.parse(localStorage.getItem('gv_settings')||'{}')); }catch(e){ return {...defaults}; } }
-let SET = loadSettings();
-function saveSettings(){ try{ localStorage.setItem('gv_settings', JSON.stringify(SET)); }catch(e){} }
+const S = { user:null, profile:null, role:null, customers:[], visits:[], team:[], pos:null, posErr:null, tab:'', filter:'today', q:'', hist:'today', histSales:'', map:null, meMarker:null, addr:'', setupDone:true };
+const unsub = [];
+let fb, auth, db;
 
-/* ---------------- IndexedDB ---------------- */
-const DB = {
-  db:null,
-  open(){ return new Promise((res,rej)=>{ const r=indexedDB.open('geovisit',1);
-    r.onupgradeneeded=()=>{ const d=r.result;
-      d.createObjectStore('customers',{keyPath:'id'});
-      d.createObjectStore('visits',{keyPath:'id',autoIncrement:true});
-      d.createObjectStore('photos'); };
-    r.onsuccess=()=>{ DB.db=r.result; res(); }; r.onerror=()=>rej(r.error); }); },
-  tx(store,mode='readonly'){ return DB.db.transaction(store,mode).objectStore(store); },
-  all(store){ return new Promise((res,rej)=>{ const q=DB.tx(store).getAll(); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); },
-  get(store,key){ return new Promise((res,rej)=>{ const q=DB.tx(store).get(key); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); },
-  put(store,val,key){ return new Promise((res,rej)=>{ const q=key===undefined?DB.tx(store,'readwrite').put(val):DB.tx(store,'readwrite').put(val,key); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); },
-  putMany(store,vals){ return new Promise((res,rej)=>{ const t=DB.db.transaction(store,'readwrite'); const s=t.objectStore(store); vals.forEach(v=>s.put(v)); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); },
-  clear(store){ return new Promise((res,rej)=>{ const q=DB.tx(store,'readwrite').clear(); q.onsuccess=()=>res(); q.onerror=()=>rej(q.error); }); },
-  del(store,key){ return new Promise((res,rej)=>{ const q=DB.tx(store,'readwrite').delete(key); q.onsuccess=()=>res(); q.onerror=()=>rej(q.error); }); },
-};
-
-/* ---------------- state ---------------- */
-const S = { customers:[], visits:[], pos:null, posErr:null, tab:'home', filter:'today', q:'', hist:'today', map:null, mapLayer:null, meMarker:null, addr:'' };
-
-/* ---------------- helpers ---------------- */
-const $ = (s,el=document)=>el.querySelector(s);
-const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const initials = n => String(n||'?').replace(/[^A-Za-z0-9 ]/g,'').split(' ').filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
-const hasLoc = c => typeof c.lat==='number' && typeof c.lng==='number' && !isNaN(c.lat) && !isNaN(c.lng) && !(c.lat===0&&c.lng===0);
-function haversine(a,b,c,d){ const R=6371000,t=Math.PI/180; const x=Math.sin((c-a)*t/2)**2+Math.cos(a*t)*Math.cos(c*t)*Math.sin((d-b)*t/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
-function distTo(c){ if(!S.pos||!hasLoc(c)) return null; return haversine(S.pos.lat,S.pos.lng,c.lat,c.lng); }
-function fmtDist(m){ if(m==null) return '–'; return m<1000? Math.round(m)+' m' : (m/1000).toFixed(m<10000?1:0)+' km'; }
-const pad = n => String(n).padStart(2,'0');
-function tzName(d){ const o=-d.getTimezoneOffset()/60; return o===7?'WIB':o===8?'WITA':o===9?'WIT':'GMT'+(o>=0?'+':'')+o; }
-function fmtDate(d){ d=new Date(d); return `${HARI[d.getDay()]}, ${d.getDate()} ${BULAN[d.getMonth()]} ${d.getFullYear()}`; }
-function fmtTime(d){ d=new Date(d); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${tzName(d)}`; }
-const todayName = () => HARI[new Date().getDay()];
-const sameDay = (a,b) => { a=new Date(a); b=new Date(b); return a.toDateString()===b.toDateString(); };
-const scheduledOn = (c,day) => String(c.hari||'').split('/').map(s=>s.trim().toLowerCase()).includes(day.toLowerCase());
-function visitedToday(c){ return S.visits.some(v=>v.customerId===c.id && sameDay(v.time,Date.now())); }
-
-let toastT;
-function toast(msg,ms=2600){ const t=$('#toast'); t.textContent=msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.add('hidden'),ms); }
-
-/* save/download file — Android uses native bridge, desktop/web uses <a download> */
-function blobToB64(blob){ return new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); }); }
-async function saveBlob(blob,name,silent){
-  if(window.AndroidBridge && AndroidBridge.saveFile){
-    const ok = AndroidBridge.saveFile(await blobToB64(blob), name, blob.type||'application/octet-stream');
-    if(!silent) toast(ok? 'Tersimpan: '+name+(blob.type.startsWith('image')?' (Galeri › GeoVisit)':' (folder Download)') : 'Gagal menyimpan file');
-    return;
-  }
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
-  if(!silent) toast('Diunduh: '+name);
+/* ---------------- Firebase init ---------------- */
+function initFirebase(){
+  if(!window.FIREBASE_CONFIG){ return false; }
+  fb = firebase.initializeApp(FIREBASE_CONFIG);
+  auth = firebase.auth(); db = firebase.firestore();
+  if(window.USE_EMULATOR){ auth.useEmulator('http://127.0.0.1:9099',{disableWarnings:true}); db.useEmulator('127.0.0.1',8080); }
+  db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
+  return true;
 }
-function openExternal(url){ if(window.AndroidBridge&&AndroidBridge.openUrl){ AndroidBridge.openUrl(url); } else { window.open(url,'_blank'); } }
-
-/* ---------------- location ---------------- */
-let watchId=null;
-function startGPS(){
-  if(!navigator.geolocation){ S.posErr='Perangkat tidak mendukung GPS'; return; }
-  if(watchId!=null) navigator.geolocation.clearWatch(watchId);
-  watchId = navigator.geolocation.watchPosition(p=>{
-    const first=!S.pos;
-    S.pos={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,time:p.timestamp}; S.posErr=null;
-    onPos(first);
-  }, e=>{
-    S.posErr = e.code===1? 'Izin lokasi ditolak. Aktifkan izin Lokasi untuk aplikasi ini.' : e.code===3? 'Mencari sinyal GPS…' : 'Lokasi belum tersedia. Pastikan GPS/Location aktif.';
-    if(e.code===2 && !S.pos) ipFallback();
-    updateGpsCard();
-  }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
-}
-/* fallback lokasi perkiraan via IP (untuk laptop tanpa GPS) */
-let ipTried=false;
-async function ipFallback(){
-  if(ipTried) return; ipTried=true;
-  try{ const r=await fetch('https://ipwho.is/'); const j=await r.json();
-    if(j && j.success!==false && j.latitude){ S.pos={lat:j.latitude,lng:j.longitude,acc:5000,time:Date.now(),approx:true}; onPos(true); toast('Lokasi perkiraan (tanpa GPS). Akurasi rendah.'); }
-  }catch(e){}
-}
-let lastGeoKey='';
-function onPos(first){
-  updateGpsCard();
-  document.querySelectorAll('[data-dist]').forEach(el=>{ const c=S.customers.find(x=>x.id===el.dataset.dist); if(c) el.textContent=fmtDist(distTo(c)); });
-  if(S.meMarker && S.map){ S.meMarker.setLatLng([S.pos.lat,S.pos.lng]); }
-  const k=S.pos.lat.toFixed(3)+','+S.pos.lng.toFixed(3);
-  if(k!==lastGeoKey){ lastGeoKey=k; reverseGeocode(S.pos.lat,S.pos.lng).then(a=>{ S.addr=a; updateGpsCard(); }); }
-  if(first && (S.tab==='customers'||S.tab==='home')) render();
-  if(CI.active) CI.update();
-}
-const geoCache={};
-async function reverseGeocode(lat,lng){
-  const k=lat.toFixed(4)+','+lng.toFixed(4);
-  if(geoCache[k]) return geoCache[k];
-  try{
-    const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),7000);
-    const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=id`,{signal:ctl.signal});
-    clearTimeout(t);
-    const j=await r.json(); const a=j.address||{};
-    const parts=[ [a.road,a.house_number].filter(Boolean).join(' '), a.neighbourhood||a.hamlet||a.quarter, a.village||a.suburb, a.city_district||a.district, a.city||a.town||a.county, a.state, a.postcode ].filter(Boolean);
-    const s=[...new Set(parts)].join(', ') || j.display_name || '';
-    if(s) geoCache[k]=s;
-    return s || 'Alamat tidak ditemukan';
-  }catch(e){ return 'Alamat belum tersedia (offline)'; }
-}
-function updateGpsCard(){
-  const el=$('#gpscard'); if(!el) return;
-  const ok=!!S.pos;
-  el.innerHTML = `<div class="dot ${ok?(S.pos.approx?'':'ok'):(S.posErr&&S.posErr.startsWith('Izin')?'bad':'')}"></div>
-   <div style="flex:1;min-width:0"><div style="font-weight:700">${ok? (S.pos.approx?'Lokasi perkiraan':'GPS aktif')+' · akurasi ±'+Math.round(S.pos.acc)+' m' : esc(S.posErr||'Mencari lokasi…')}</div>
-   <div class="sub" style="font-size:12.5px;margin-top:2px">${ok? esc(S.addr||(S.pos.lat.toFixed(6)+', '+S.pos.lng.toFixed(6))) : 'Izinkan akses lokasi agar geotag berfungsi'}</div></div>`;
+const toEmail = u => { u=String(u||'').trim().toLowerCase(); return u.includes('@')? u : u.replace(/[^a-z0-9._-]/g,'')+USER_DOMAIN; };
+const showUser = e => String(e||'').endsWith(USER_DOMAIN)? e.slice(0,-USER_DOMAIN.length) : e;
+function authErr(e){
+  const c=e&&e.code||''; return ({ 'auth/invalid-credential':'Username/email atau password salah', 'auth/wrong-password':'Password salah', 'auth/user-not-found':'Akun tidak ditemukan',
+    'auth/invalid-login-credentials':'Username/email atau password salah', 'auth/email-already-in-use':'Username/email sudah dipakai', 'auth/weak-password':'Password minimal 6 karakter',
+    'auth/invalid-email':'Format username/email tidak valid', 'auth/network-request-failed':'Tidak ada koneksi internet', 'auth/too-many-requests':'Terlalu banyak percobaan, coba lagi nanti',
+    'permission-denied':'Akses ditolak' })[c] || (e&&e.message) || 'Terjadi kesalahan';
 }
 
 /* ---------------- navigation ---------------- */
-document.querySelectorAll('#tabbar button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+const TABS = {
+  sales: [ ['route','Rute',IC.pin], ['map','Peta','<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>'], ['history','Kunjungan',IC.cam], ['account','Akun','<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.3-6.5 8-6.5s7 2 8 6.5"/></svg>'] ],
+  supervisor: [ ['dash','Dashboard','<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>'],
+    ['visits','Kunjungan',IC.cam], ['map','Peta','<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>'],
+    ['customers','Pelanggan','<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.2c2.7.2 4.6 2 5 4.8"/></svg>'],
+    ['team','Tim','<svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="3.2"/><circle cx="5" cy="10" r="2.4"/><circle cx="19" cy="10" r="2.4"/><path d="M6.5 20c.5-3.5 2.7-5.5 5.5-5.5s5 2 5.5 5.5M1.5 19c.3-2.3 1.6-3.7 3.5-3.9M22.5 19c-.3-2.3-1.6-3.7-3.5-3.9"/></svg>'],
+    ['geo','Setting',IC.target] ],
+};
+function buildTabbar(){
+  const tb=$('#tabbar'); const tabs=TABS[S.role]||[];
+  tb.innerHTML = `<div class="brand"><img src="icon-192.png" alt=""><span>GeoVisit<small>${S.role==='supervisor'?'Supervisor':'Sales'}</small></span></div>`+
+    tabs.map(([k,l,ic])=>`<button data-tab="${k}">${ic}<span>${l}</span></button>`).join('');
+  tb.classList.toggle('hidden', !tabs.length);
+  tb.querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+  document.body.dataset.role=S.role||'';
+}
 function go(tab){ S.tab=tab; document.querySelectorAll('#tabbar button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab)); render(); $('#view').scrollTop=0; }
 function render(){
   if(S.map){ S.map.remove(); S.map=null; S.meMarker=null; }
   const v=$('#view');
-  ({home:renderHome,customers:renderCustomers,map:renderMap,history:renderHistory,settings:renderSettings})[S.tab](v);
+  if(!S.user||!S.profile) return renderLogin(v);
+  const views = S.role==='supervisor'
+    ? {dash:renderDash, visits:renderVisits, map:renderSupMap, customers:renderSupCustomers, team:renderTeam, geo:renderGeoSettings}
+    : {route:renderRoute, map:renderSalesMap, history:renderMyVisits, account:renderAccount};
+  (views[S.tab]||Object.values(views)[0])(v);
 }
-/* tombol back Android */
 window.appBack = function(){
   if(CI.active){ CI.close(); return true; }
   if(!$('#sheet').classList.contains('hidden')){ closeSheet(); return true; }
-  if(S.tab!=='home'){ go('home'); return true; }
+  const first=(TABS[S.role]||[[]])[0][0];
+  if(S.user && S.tab && S.tab!==first){ go(first); return true; }
   return false;
 };
 
-/* ---------------- HOME ---------------- */
-function renderHome(v){
-  const day=todayName();
-  const sched=S.customers.filter(c=>scheduledOn(c,day));
-  const doneToday=S.visits.filter(v=>sameDay(v.time,Date.now()));
-  const doneIds=new Set(doneToday.map(v=>v.customerId));
-  const schedDone=sched.filter(c=>doneIds.has(c.id)).length;
-  const sorted=[...sched].sort((a,b)=>(doneIds.has(a.id)-doneIds.has(b.id)) || ((distTo(a)??1e12)-(distTo(b)??1e12)));
-  const hr=new Date().getHours(); const greet= hr<11?'Selamat pagi':hr<15?'Selamat siang':hr<18?'Selamat sore':'Selamat malam';
-  const pct = sched.length? Math.round(schedDone/sched.length*100):0;
-  v.innerHTML = `
-  <div class="row between"><div><div class="sub">${fmtDate(Date.now())}</div><h1>${greet}${SET.salesName?', <span class="grad-text">'+esc(SET.salesName.split(' ')[0])+'</span>':''} 👋</h1></div></div>
-  <div class="home-grid"><div>
-  <div class="stats">
-    <div class="glass stat"><b>${doneToday.length}</b><span>Kunjungan hari ini</span></div>
-    <div class="glass stat"><b>${schedDone}<small style="font-size:15px;opacity:.6">/${sched.length}</small></b><span>Jadwal ${day}</span></div>
-    <div class="glass stat"><b>${S.customers.length}</b><span>Total pelanggan</span></div>
-  </div>
-  <div class="glass card" style="margin-top:12px"><div class="row between"><b>Progres jadwal hari ini</b><span class="badge">${pct}%</span></div>
-    <div style="height:10px;border-radius:6px;background:rgba(255,255,255,.12);margin-top:10px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--grad);border-radius:6px"></div></div></div>
-  ${S.customers.length?'':`<div class="glass card"><b>Belum ada data pelanggan</b><div class="sub" style="margin:6px 0 12px">Import file Excel pelanggan (format kolom: Nama, Alamat, Latitude, Longitude, Tags, Nomor Telepon).</div><button class="btn primary block" onclick="go('settings')">${IC.up} Import Excel Pelanggan</button></div>`}
-  <div class="glass card gps" id="gpscard"></div>
-  <button class="btn primary block" id="nearestBtn" style="margin-top:4px;padding:17px">${IC.cam} Check-in Pelanggan Terdekat</button>
-  </div><div>
-  <h2>Jadwal ${day} <span class="sub">(${sched.length})</span></h2>
-  <div class="list">${sorted.length? sorted.map(itemHTML).join('') : `<div class="glass card empty">Tidak ada jadwal kunjungan untuk hari ${day}.<br>Lihat semua di tab Pelanggan.</div>`}</div>
+/* ---------------- LOGIN ---------------- */
+function renderLogin(v){
+  $('#tabbar').classList.add('hidden');
+  if(!window.FIREBASE_CONFIG){
+    v.innerHTML=`<div class="login"><div class="glass card login-card"><img src="icon-192.png" class="login-logo"><h1>GeoVisit</h1>
+      <div class="sub">Aplikasi belum terhubung ke server. Isi <b>config.js</b> dengan konfigurasi Firebase.</div></div></div>`; return;
+  }
+  const setup = !S.setupDone;
+  v.innerHTML=`<div class="login"><div class="glass card login-card">
+    <img src="icon-192.png" class="login-logo" alt="">
+    <h1 style="text-align:center">Geo<span class="grad-text">Visit</span></h1>
+    <div class="sub" style="text-align:center;margin-bottom:22px">${setup?'Buat akun <b>Supervisor</b> pertama':'Masuk ke akun Anda'}</div>
+    ${setup?`<div class="field"><label>Nama lengkap</label><input class="input" id="lgName" placeholder="Nama supervisor"></div>`:''}
+    <div class="field"><label>${setup?'Email':'Username atau email'}</label><input class="input" id="lgUser" autocomplete="username" autocapitalize="none" placeholder="${setup?'email@perusahaan.com':'mis. andrian'}"></div>
+    <div class="field"><label>Password</label><input class="input" id="lgPass" type="password" autocomplete="${setup?'new-password':'current-password'}" placeholder="••••••"></div>
+    <button class="btn primary block" id="lgGo" style="padding:16px;margin-top:6px">${setup?'Buat Akun Supervisor':'Masuk'}</button>
+    <div id="lgErr" class="sub" style="color:#fda4af;text-align:center;margin-top:12px;min-height:18px"></div>
+    ${!setup?`<div class="sub" style="text-align:center;font-size:12.5px">Lupa password? Hubungi supervisor Anda.</div>`:''}
   </div></div>`;
-  updateGpsCard();
-  bindItems(v);
-  $('#nearestBtn').onclick=()=>{
-    if(!S.pos) return toast('Menunggu lokasi GPS…');
-    const near=S.customers.filter(hasLoc).map(c=>[c,distTo(c)]).sort((a,b)=>a[1]-b[1])[0];
-    if(!near) return toast('Belum ada pelanggan dengan koordinat');
-    openCustomer(near[0].id);
+  const doIt=async()=>{
+    const btn=$('#lgGo'), err=$('#lgErr'); err.textContent=''; btn.disabled=true; btn.innerHTML='<span class="spinner"></span>';
+    try{
+      const email=toEmail($('#lgUser').value), pw=$('#lgPass').value;
+      if(setup){
+        const name=$('#lgName').value.trim(); if(!name) throw {message:'Isi nama lengkap'};
+        const cred=await auth.createUserWithEmailAndPassword(email,pw);
+        const b=db.batch();
+        b.set(db.doc('meta/setup'),{owner:cred.user.uid, at:Date.now()});
+        b.set(db.doc('users/'+cred.user.uid),{name, email, role:'supervisor', active:true, createdAt:Date.now()});
+        b.set(db.doc('settings/geotag'),{...GEO_DEFAULTS, updatedAt:Date.now()});
+        await b.commit();
+        S.setupDone=true; await loadProfile(cred.user);
+      } else {
+        await auth.signInWithEmailAndPassword(email,pw);
+      }
+    }catch(e){ err.textContent=authErr(e); btn.disabled=false; btn.textContent=setup?'Buat Akun Supervisor':'Masuk'; }
   };
+  $('#lgGo').onclick=doIt; $('#lgPass').onkeydown=e=>{ if(e.key==='Enter') doIt(); };
 }
-function itemHTML(c){
+async function checkSetup(){
+  try{ const d=await db.doc('meta/setup').get(); S.setupDone=d.exists; }catch(e){ S.setupDone=true; }
+}
+
+async function loadProfile(user){
+  const snap=await db.doc('users/'+user.uid).get();
+  if(!snap.exists){ toast('Akun ini belum terdaftar oleh supervisor'); await auth.signOut(); return; }
+  const p=snap.data();
+  if(!p.active){ toast('Akun dinonaktifkan. Hubungi supervisor.',4000); await auth.signOut(); return; }
+  S.user=user; S.profile=p; S.role=p.role;
+  startListeners();
+  buildTabbar(); go(TABS[S.role][0][0]);
+  startGPS();
+}
+function stopListeners(){ while(unsub.length) try{ unsub.pop()(); }catch(e){} }
+function startListeners(){
+  stopListeners();
+  unsub.push(db.doc('settings/geotag').onSnapshot(d=>{ Object.assign(SET,GEO_DEFAULTS,d.data()||{}); if(['account','geo','route'].includes(S.tab) && !CI.active && !document.activeElement.matches('input,textarea,select')) render(); },()=>{}));
+  unsub.push(db.collection('customers').onSnapshot(q=>{ S.customers=q.docs.map(d=>({id:d.id,...d.data()})); softRender(); },e=>console.warn(e)));
+  unsub.push(db.doc('users/'+S.user.uid).onSnapshot(d=>{ const p=d.data(); if(p && !p.active){ toast('Akun dinonaktifkan oleh supervisor',4000); logout(); } else if(p){ S.profile=p; } },()=>{}));
+  if(S.role==='supervisor'){
+    subscribeSupVisits();
+    unsub.push(db.collection('users').onSnapshot(q=>{ S.team=q.docs.map(d=>({uid:d.id,...d.data()})); softRender(); },()=>{}));
+  } else {
+    unsub.push(db.collection('visits').where('salesId','==',S.user.uid).onSnapshot(q=>{ S.visits=q.docs.map(d=>({id:d.id,...d.data()})); softRender(); },e=>console.warn(e)));
+  }
+}
+let visitUnsub=null;
+function subscribeSupVisits(){
+  if(visitUnsub){ visitUnsub(); }
+  const days= S.hist==='today'?0: S.hist==='7'?7: S.hist==='30'?30: 3650;
+  const d=new Date(); d.setHours(0,0,0,0); const since=d.getTime()-days*864e5;
+  visitUnsub=db.collection('visits').where('time','>=',since).orderBy('time','desc').onSnapshot(q=>{ S.visits=q.docs.map(x=>({id:x.id,...x.data()})); softRender(); },e=>console.warn(e));
+  unsub.push(()=>visitUnsub&&visitUnsub());
+}
+let srT;
+function softRender(){ // render ulang tanpa mengganggu input/peta/checkin
+  clearTimeout(srT); srT=setTimeout(()=>{
+    if(CI.active) return;
+    if(document.activeElement && document.activeElement.matches('input,textarea,select') && $('#view').contains(document.activeElement)) { if(S.tab==='customers'||S.tab==='route') drawList&&drawList(); return; }
+    if(!$('#sheet').classList.contains('hidden')) return;
+    if(S.tab==='map') return;
+    render();
+  },250);
+}
+async function logout(){ stopListeners(); if(watchId!=null) navigator.geolocation.clearWatch(watchId); watchId=null; S.user=null; S.profile=null; S.role=null; S.visits=[]; S.customers=[]; await auth.signOut().catch(()=>{}); buildTabbar(); render(); }
+
+/* ---------------- customers visible for sales ---------------- */
+function myCustomers(){
+  if(S.role!=='sales') return S.customers;
+  const mine=S.customers.filter(c=>c.salesId===S.user.uid);
+  return SET.salesSeeAll? S.customers.filter(c=>!c.salesId||c.salesId===S.user.uid) : mine;
+}
+function itemHTML(c,showSales){
   const d=distTo(c); const done=visitedToday(c);
+  const sales= showSales&&c.salesId? (S.team.find(t=>t.uid===c.salesId)||{}).name : '';
   let badge = !hasLoc(c)? '<span class="badge warn">Tanpa lokasi</span>' : `<span class="badge ${d!=null&&d<=SET.radius?'ok':''}" data-dist="${esc(c.id)}">${fmtDist(d)}</span>`;
   return `<button class="glass item" data-cid="${esc(c.id)}"><div class="avatar ${done?'done':''}">${done?IC.check.replace('<svg','<svg style="width:22px;height:22px;fill:none;stroke:#fff;stroke-width:3"'):esc(initials(c.nama))}</div>
-   <div class="meta"><div class="name">${esc(c.nama)}</div><div class="addr">${esc(c.alamat||'—')}</div>${c.hari?String(c.hari).split('/').map(h=>`<span class="tag">${esc(h)}</span>`).join(''):''}</div>${badge}</button>`;
+   <div class="meta"><div class="name">${esc(c.nama)}</div><div class="addr">${esc(c.alamat||'—')}</div>${c.hari?String(c.hari).split('/').map(h=>`<span class="tag">${esc(h)}</span>`).join(''):''}${sales?`<span class="tag" style="color:#c4b5fd">👤 ${esc(sales)}</span>`:''}</div>${badge}</button>`;
 }
 function bindItems(root){ root.querySelectorAll('[data-cid]').forEach(b=>b.onclick=()=>openCustomer(b.dataset.cid)); }
 
-/* ---------------- CUSTOMERS ---------------- */
-function renderCustomers(v){
-  const days=['today','all','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu','noloc'];
-  const lbl={today:'Hari ini',all:'Semua',noloc:'Tanpa lokasi'};
-  v.innerHTML=`<h1>Pelanggan</h1><div class="sub">${S.customers.length} pelanggan · diurutkan dari yang terdekat</div>
-   <div class="glass search">${IC.search}<input id="q" placeholder="Cari nama, alamat, kode, telepon…" value="${esc(S.q)}"></div>
-   <div class="chips">${days.map(d=>`<button class="chip ${S.filter===d?'on':''}" data-f="${d}">${lbl[d]||d}</button>`).join('')}</div>
-   <div class="list grid" id="clist"></div>`;
-  const draw=()=>{
-    const q=S.q.toLowerCase().trim(); const day=todayName();
-    let list=S.customers.filter(c=>{
+/* ================= SALES VIEWS ================= */
+let drawList=null;
+function renderRoute(v){
+  const day=todayName(); const list=myCustomers();
+  const sched=list.filter(c=>scheduledOn(c,day));
+  const doneIds=new Set(S.visits.filter(x=>sameDay(x.time,Date.now())).map(x=>x.customerId));
+  const done=sched.filter(c=>doneIds.has(c.id)).length; const pct=sched.length?Math.round(done/sched.length*100):0;
+  const todayVisits=S.visits.filter(x=>sameDay(x.time,Date.now())).length;
+  const C=2*Math.PI*42;
+  v.innerHTML=`
+  <div class="hero glass">
+    <div class="row between"><div style="min-width:0"><div class="sub" style="color:rgba(255,255,255,.8)">${fmtDate(Date.now())}</div>
+      <div class="hero-name">Hai, ${esc(String(S.profile.name||'').split(' ')[0])} 👋</div>
+      <div class="sub" style="color:rgba(255,255,255,.85)">${todayVisits} kunjungan hari ini${SET.companyName?' · '+esc(SET.companyName):''}</div></div>
+      <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" class="rbg"/><circle cx="50" cy="50" r="42" class="rfg" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-pct/100)}"/></svg><div><b>${done}/${sched.length}</b><span>rute</span></div></div></div>
+    <button class="btn block hero-btn" id="nearestBtn">${IC.cam} Check-in Pelanggan Terdekat</button>
+  </div>
+  <div class="glass card gps" id="gpscard"></div>
+  <div class="glass search">${IC.search}<input id="q" placeholder="Cari pelanggan…" value="${esc(S.q)}"></div>
+  <div class="chips">${[['today','Rute '+day],['near','Terdekat'],['all','Semua'],['noloc','Tanpa lokasi']].map(([k,l])=>`<button class="chip ${S.filter===k?'on':''}" data-f="${k}">${l}</button>`).join('')}</div>
+  ${SET.salesAddCustomer?`<button class="btn ghost block" id="addC" style="margin:4px 0 12px">+ Tambah Pelanggan Baru</button>`:''}
+  <div class="list grid" id="clist"></div>`;
+  updateGpsCard(); if($('#addC')) $('#addC').onclick=()=>customerForm();
+  drawList=()=>{
+    const q=S.q.toLowerCase().trim();
+    let l=list.filter(c=>{
       if(S.filter==='today' && !scheduledOn(c,day)) return false;
       if(S.filter==='noloc' && hasLoc(c)) return false;
-      if(!['today','all','noloc'].includes(S.filter) && !scheduledOn(c,S.filter)) return false;
-      if(q && !(`${c.nama} ${c.alamat} ${c.kode} ${c.telp} ${c.id}`.toLowerCase().includes(q))) return false;
-      return true; });
-    list.sort((a,b)=>((distTo(a)??1e12)-(distTo(b)??1e12)) || a.nama.localeCompare(b.nama));
-    const el=$('#clist');
-    el.innerHTML = list.length? list.slice(0,300).map(itemHTML).join('') : '<div class="glass card empty">Tidak ada pelanggan yang cocok.</div>';
+      if(q && !(`${c.nama} ${c.alamat} ${c.kode} ${c.telp}`.toLowerCase().includes(q))) return false; return true; });
+    l.sort((a,b)=> (S.filter==='today'? (doneIds.has(a.id)-doneIds.has(b.id)) : 0) || ((distTo(a)??1e12)-(distTo(b)??1e12)) || a.nama.localeCompare(b.nama));
+    if(S.filter==='near') l=l.slice(0,30);
+    const el=$('#clist'); if(!el) return;
+    el.innerHTML=l.length? l.slice(0,300).map(c=>itemHTML(c)).join('') : `<div class="glass card empty">${S.filter==='today'?'Tidak ada rute untuk hari '+day+'.':'Tidak ada pelanggan.'}</div>`;
     bindItems(el);
   };
-  $('#q').oninput=e=>{ S.q=e.target.value; draw(); };
-  v.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{ S.filter=b.dataset.f; v.querySelectorAll('[data-f]').forEach(x=>x.classList.toggle('on',x===b)); draw(); });
-  draw();
-}
-
-/* ---------------- CUSTOMER DETAIL (sheet) ---------------- */
-function openSheet(html){ const s=$('#sheet'); $('.sheet-body',s).innerHTML='<div class="grabber"></div>'+html; s.classList.remove('hidden'); $('.sheet-backdrop',s).onclick=closeSheet; return $('.sheet-body',s); }
-let sheetMap=null;
-function closeSheet(){ if(sheetMap){ sheetMap.remove(); sheetMap=null; } $('#sheet').classList.add('hidden'); }
-function waNumber(t){ let n=String(t||'').replace(/\D/g,''); if(n.startsWith('0')) n='62'+n.slice(1); return n; }
-
-function openCustomer(id){
-  const c=S.customers.find(x=>x.id===id); if(!c) return;
-  const vs=S.visits.filter(v=>v.customerId===id).sort((a,b)=>b.time-a.time);
-  const d=distTo(c);
-  const b=openSheet(`
-   <div class="row" style="gap:14px"><div class="avatar" style="width:56px;height:56px;font-size:19px">${esc(initials(c.nama))}</div>
-    <div style="flex:1;min-width:0"><div style="font-size:20px;font-weight:800">${esc(c.nama)}</div><div class="sub">${hasLoc(c)?'Jarak dari Anda: <b data-dist="'+esc(c.id)+'">'+fmtDist(d)+'</b>':'Belum ada koordinat lokasi'}</div></div>
-    <button class="iconbtn glass" id="shClose">${IC.x}</button></div>
-   ${hasLoc(c)?'<div class="minimap" id="miniMap"></div>':''}
-   <div class="kv"><span>Alamat</span><span>${esc(c.alamat||'—')}${c.kota?', '+esc(c.kota):''}</span>
-    <span>Telepon</span><span>${esc(c.telp||'—')}</span><span>Jadwal</span><span>${esc(c.hari||'—')}</span>
-    <span>Kode</span><span>${esc(c.kode||'—')} · ID ${esc(c.id)}</span>
-    ${hasLoc(c)?`<span>Koordinat</span><span>${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}</span>`:''}</div>
-   <button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-in Kunjungan (Foto Geotag)</button>
-   <div class="btns" style="margin-top:10px">
-    ${hasLoc(c)?`<button class="btn ghost" id="shNav">${IC.nav} Navigasi</button>`:''}
-    ${c.telp?`<button class="btn ghost" id="shTel">${IC.phone} Telepon</button><button class="btn ghost" id="shWa">${IC.wa} WhatsApp</button>`:''}
-    <button class="btn ghost" id="shLoc">${IC.target} ${hasLoc(c)?'Perbarui':'Set'} Lokasi</button>
-   </div>
-   <h2 style="margin-left:0">Riwayat kunjungan (${vs.length})</h2>
-   ${vs.length? vs.slice(0,10).map(visitItemHTML).join('') : '<div class="sub">Belum pernah dikunjungi.</div>'}
-  `);
-  $('#shClose',b).onclick=closeSheet;
-  $('#shCheckin',b).onclick=()=>{ closeSheet(); CI.open(c); };
-  if($('#shNav',b)) $('#shNav',b).onclick=()=>openExternal(`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}`);
-  if($('#shTel',b)) $('#shTel',b).onclick=()=>openExternal('tel:'+c.telp);
-  if($('#shWa',b)) $('#shWa',b).onclick=()=>openExternal('https://wa.me/'+waNumber(c.telp));
-  $('#shLoc',b).onclick=async()=>{
-    if(!S.pos || S.pos.approx) return toast('Lokasi GPS belum akurat, tunggu sebentar');
-    if(!confirmBox(`Simpan lokasi Anda sekarang (±${Math.round(S.pos.acc)} m) sebagai lokasi ${c.nama}?`)) return;
-    c.lat=S.pos.lat; c.lng=S.pos.lng; c.locUpdated=Date.now(); await DB.put('customers',c); toast('Lokasi pelanggan diperbarui'); openCustomer(c.id); render();
+  $('#q').oninput=e=>{ S.q=e.target.value; drawList(); };
+  v.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{ S.filter=b.dataset.f; v.querySelectorAll('[data-f]').forEach(x=>x.classList.toggle('on',x===b)); drawList(); });
+  drawList();
+  $('#nearestBtn').onclick=()=>{
+    if(!S.pos) return toast('Menunggu lokasi GPS…');
+    const near=list.filter(hasLoc).map(c=>[c,distTo(c)]).sort((a,b)=>a[1]-b[1])[0];
+    if(!near) return toast('Belum ada pelanggan dengan koordinat'); openCustomer(near[0].id);
   };
-  b.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(+x.dataset.vid));
-  if(hasLoc(c)) setTimeout(()=>{
-    sheetMap=L.map('miniMap',{zoomControl:false,attributionControl:false}).setView([c.lat,c.lng],16);
-    tiles().addTo(sheetMap); L.circle([c.lat,c.lng],{radius:SET.radius,color:'#a855f7',weight:1,fillOpacity:.15}).addTo(sheetMap);
-    L.marker([c.lat,c.lng]).addTo(sheetMap);
-    if(S.pos) L.marker([S.pos.lat,S.pos.lng],{icon:meIcon()}).addTo(sheetMap);
-  },60);
 }
-function confirmBox(msg){ return window.confirm(msg); }
-
-/* ---------------- MAP ---------------- */
-function tiles(){ return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}); }
-function meIcon(){ return L.divIcon({className:'',html:'<div class="me-dot"></div>',iconSize:[18,18],iconAnchor:[9,9]}); }
-function renderMap(v){
-  const day=todayName();
-  v.innerHTML=`<div class="row between"><div><h1>Peta</h1><div class="sub"><span style="color:#f472b6">●</span> Jadwal hari ini &nbsp;<span style="color:#34d399">●</span> Sudah dikunjungi &nbsp;<span style="color:#93c5fd">●</span> Lainnya</div></div>
-    <button class="iconbtn glass" id="meBtn">${IC.target}</button></div><div class="glass mapwrap"><div id="bigmap"></div></div>`;
-  const withLoc=S.customers.filter(hasLoc);
-  const center = S.pos? [S.pos.lat,S.pos.lng] : withLoc.length? [withLoc[0].lat,withLoc[0].lng] : [-2.5,118];
-  S.map=L.map('bigmap',{zoomControl:true}).setView(center,13); tiles().addTo(S.map);
-  const pts=[];
-  withLoc.forEach(c=>{
-    const done=visitedToday(c), sch=scheduledOn(c,day);
-    const col= done?'#34d399': sch?'#f472b6':'#93c5fd';
-    const m=L.circleMarker([c.lat,c.lng],{radius:8,color:'#fff',weight:2,fillColor:col,fillOpacity:.95}).addTo(S.map);
-    m.bindPopup(`<b>${esc(c.nama)}</b><br><span style="opacity:.8">${esc(c.alamat)}</span><br><button class="btn primary" style="margin-top:8px;padding:8px 12px;font-size:13px" onclick="openCustomer('${esc(c.id)}')">Buka</button>`);
-    pts.push([c.lat,c.lng]);
-  });
-  if(S.pos) S.meMarker=L.marker([S.pos.lat,S.pos.lng],{icon:meIcon(),zIndexOffset:1000}).addTo(S.map);
-  if(!S.pos && pts.length) S.map.fitBounds(pts,{padding:[30,30]});
-  $('#meBtn').onclick=()=>{ if(S.pos) S.map.setView([S.pos.lat,S.pos.lng],16); else toast('Lokasi belum tersedia'); };
-  setTimeout(()=>S.map&&S.map.invalidateSize(),200);
-}
-
-/* ---------------- HISTORY ---------------- */
-function visitItemHTML(v){
-  return `<button class="glass item" data-vid="${v.id}"><img class="thumb" src="${v.thumb}" alt="">
-   <div class="meta"><div class="name">${esc(v.customerName)}</div><div class="addr">${fmtDate(v.time)} · ${fmtTime(v.time).slice(0,5)}</div><span class="tag">${esc(v.hasil||'-')}</span></div>
+function renderSalesMap(v){ renderMapCommon(v, myCustomers(), S.visits.filter(x=>sameDay(x.time,Date.now())), false); }
+function visitItemHTML(v,showSales){
+  return `<button class="glass item" data-vid="${esc(v.id)}"><img class="thumb" src="${v.thumb||'icon-192.png'}" alt="">
+   <div class="meta"><div class="name">${esc(v.customerName)}</div><div class="addr">${showSales?'👤 '+esc(v.salesName)+' · ':''}${fmtDate(v.time)} · ${fmtTime(v.time).slice(0,5)}</div><span class="tag">${esc(v.hasil||'-')}</span>${v._pending?'<span class="tag" style="color:#fde68a">⏳ menunggu sinyal</span>':''}</div>
    <span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'?'}</span></button>`;
 }
-function filteredVisits(){
+function periodFilter(list){
   const now=Date.now();
-  return S.visits.filter(v=> S.hist==='today'? sameDay(v.time,now) : S.hist==='7'? now-v.time<7*864e5 : S.hist==='30'? now-v.time<30*864e5 : true).sort((a,b)=>b.time-a.time);
+  return list.filter(v=> S.hist==='today'? sameDay(v.time,now) : S.hist==='7'? now-v.time<7*864e5 : S.hist==='30'? now-v.time<30*864e5 : true).sort((a,b)=>b.time-a.time);
 }
-function renderHistory(v){
-  const opts={today:'Hari ini','7':'7 hari','30':'30 hari',all:'Semua'};
-  const list=filteredVisits();
-  const inR=list.filter(x=>x.inRadius).length;
-  v.innerHTML=`<div class="row between"><div><h1>Riwayat</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div>
-   <button class="btn ghost" id="exp">${IC.dl} Excel</button></div>
-   <div class="chips">${Object.entries(opts).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
-   <div class="list grid">${list.length? list.map(visitItemHTML).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
+const PERIODS={today:'Hari ini','7':'7 hari','30':'30 hari',all:'Semua'};
+function renderMyVisits(v){
+  const list=periodFilter(S.visits); const inR=list.filter(x=>x.inRadius).length;
+  v.innerHTML=`<div class="row between"><div><h1>Kunjungan Saya</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div></div>
+   <div class="chips">${Object.entries(PERIODS).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
+   <div class="list grid">${list.length? list.map(x=>visitItemHTML(x)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
   v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; render(); });
-  v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(+x.dataset.vid));
+  v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
+}
+function renderAccount(v){
+  v.innerHTML=`<h1>Akun</h1>
+  <div class="glass card row" style="gap:14px;margin-top:14px"><div class="avatar" style="width:58px;height:58px;font-size:20px">${esc(initials(S.profile.name))}</div>
+    <div style="min-width:0"><div style="font-size:19px;font-weight:800">${esc(S.profile.name)}</div><div class="sub">${esc(showUser(S.user.email))} · Sales</div></div></div>
+  <h2>Aturan geotag <span class="sub" style="font-size:13px">(diatur supervisor)</span></h2>
+  <div class="glass card">
+    ${ruleRow('Radius maksimal',SET.radius+' m')}${ruleRow('Wajib dalam radius',SET.strict?'Ya':'Tidak')}${ruleRow('Akurasi GPS minimal','±'+SET.maxAccuracy+' m')}
+    ${ruleRow('Kamera depan',SET.allowFront?'Boleh':'Tidak boleh')}${ruleRow('Catatan wajib',SET.requireNote?'Ya':'Tidak')}
+  </div>
+  ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
+  <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.0 · Peta © OpenStreetMap</div>`;
+  if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
+  $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
+}
+const ruleRow=(k,v)=>`<div class="setrow"><span class="sub">${k}</span><b>${v}</b></div>`;
+
+/* ================= SUPERVISOR VIEWS ================= */
+function salesList(){ return S.team.filter(t=>t.role==='sales'); }
+function renderDash(v){
+  const today=S.visits.filter(x=>sameDay(x.time,Date.now()));
+  const sales=salesList(); const activeIds=new Set(today.map(x=>x.salesId));
+  const inR=today.filter(x=>x.inRadius).length; const orders=today.filter(x=>x.hasil==='Order');
+  const nominal=orders.reduce((s,x)=>s+(+x.nominal||0),0);
+  const day=todayName(); const sched=S.customers.filter(c=>scheduledOn(c,day));
+  const per=sales.map(s=>{ const vs=today.filter(x=>x.salesId===s.uid); const last=vs.sort((a,b)=>b.time-a.time)[0];
+    const mySched=sched.filter(c=>c.salesId===s.uid).length; return {s,n:vs.length,inR:vs.filter(x=>x.inRadius).length,last,mySched}; }).sort((a,b)=>b.n-a.n);
+  v.innerHTML=`<div class="sub">${fmtDate(Date.now())}</div><h1>Dashboard <span class="grad-text">Supervisor</span></h1>
+  <div class="kpis">
+    <div class="glass stat"><b>${today.length}</b><span>Kunjungan hari ini</span></div>
+    <div class="glass stat"><b>${activeIds.size}<small>/${sales.length}</small></b><span>Sales aktif</span></div>
+    <div class="glass stat"><b>${today.length?Math.round(inR/today.length*100):0}%</b><span>Dalam radius</span></div>
+    <div class="glass stat"><b>${orders.length}</b><span>Order${nominal?' · Rp '+nominal.toLocaleString('id-ID'):''}</span></div>
+  </div>
+  <div class="home-grid"><div>
+    <h2>Performa sales hari ini</h2>
+    ${per.length? per.map(p=>`<div class="glass item"><div class="avatar ${p.n?'done':''}">${esc(initials(p.s.name))}</div><div class="meta"><div class="name">${esc(p.s.name)}${p.s.active?'':' <span class="tag">nonaktif</span>'}</div>
+      <div class="addr">${p.last?'Terakhir: '+esc(p.last.customerName)+' · '+fmtTime(p.last.time).slice(0,5):'Belum ada kunjungan'}</div></div>
+      <div style="text-align:right"><b style="font-size:20px">${p.n}</b><div class="sub" style="font-size:11.5px">${p.inR} dlm radius</div></div></div>`).join('')
+      : `<div class="glass card empty">Belum ada akun sales.<br><button class="btn primary" style="margin-top:12px" onclick="go('team')">Tambah Sales</button></div>`}
+    ${S.customers.length?'':`<div class="glass card" style="margin-top:12px"><b>Database pelanggan masih kosong</b><div class="sub" style="margin:6px 0 12px">Import Excel atau muat data awal ${window.SEED_CUSTOMERS?SEED_CUSTOMERS.length:''} pelanggan.</div><button class="btn primary block" onclick="go('customers')">Buka Pelanggan</button></div>`}
+  </div><div>
+    <h2>Kunjungan terbaru</h2>
+    <div class="list">${today.length? today.sort((a,b)=>b.time-a.time).slice(0,12).map(x=>visitItemHTML(x,true)).join('') : '<div class="glass card empty">Belum ada kunjungan hari ini.</div>'}</div>
+  </div></div>`;
+  v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
+}
+function renderVisits(v){
+  let list=periodFilter(S.visits); if(S.histSales) list=list.filter(x=>x.salesId===S.histSales);
+  const inR=list.filter(x=>x.inRadius).length;
+  v.innerHTML=`<div class="row between"><div><h1>Kunjungan</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div><button class="btn ghost" id="exp">${IC.dl} Excel</button></div>
+   <div class="chips">${Object.entries(PERIODS).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
+   <select class="input" id="fs" style="margin-bottom:12px"><option value="">Semua sales</option>${salesList().map(s=>`<option value="${s.uid}" ${S.histSales===s.uid?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
+   <div class="list grid">${list.length? list.map(x=>visitItemHTML(x,true)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
+  v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; subscribeSupVisits(); render(); });
+  $('#fs').onchange=e=>{ S.histSales=e.target.value; render(); };
+  v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
   $('#exp').onclick=()=>exportVisits(list);
 }
-async function openVisit(id){
-  const v=S.visits.find(x=>x.id===id); if(!v) return;
-  const blob=await DB.get('photos',id);
-  const url= blob? URL.createObjectURL(blob) : v.thumb;
-  const b=openSheet(`<div class="row between"><b style="font-size:18px">${esc(v.customerName)}</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
-   <img class="preview" src="${url}" style="margin:12px 0">
-   <div class="kv"><span>Waktu</span><span>${fmtDate(v.time)}, ${fmtTime(v.time)}</span>
-    <span>Sales</span><span>${esc(v.sales||'-')}</span>
-    <span>Koordinat</span><span>${v.lat.toFixed(6)}, ${v.lng.toFixed(6)} (±${Math.round(v.acc)} m)</span>
-    <span>Alamat GPS</span><span>${esc(v.address||'-')}</span>
-    <span>Jarak</span><span><span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'Tanpa lokasi pelanggan'} · ${v.inRadius?'Dalam radius':'Di luar radius'}</span></span>
-    <span>Hasil</span><span>${esc(v.hasil||'-')}${v.nominal?' · Rp '+Number(v.nominal).toLocaleString('id-ID'):''}</span>
-    <span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
-   <div class="btns"><button class="btn primary" id="dlp">${IC.dl} Simpan Foto</button><button class="btn ghost" id="maps">${IC.pin} Buka di Maps</button><button class="btn danger" id="delv">Hapus</button></div>`);
-  $('#shClose',b).onclick=closeSheet;
-  $('#dlp',b).onclick=()=>blob&&saveBlob(blob,photoName(v));
-  $('#maps',b).onclick=()=>openExternal(`https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}`);
-  $('#delv',b).onclick=async()=>{ if(!confirmBox('Hapus kunjungan ini?')) return; await DB.del('visits',id); await DB.del('photos',id); S.visits=S.visits.filter(x=>x.id!==id); closeSheet(); render(); toast('Kunjungan dihapus'); };
-}
-function photoName(v){ const d=new Date(v.time); return `GeoVisit_${String(v.customerName).replace(/[^A-Za-z0-9]+/g,'_')}_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`; }
-
-function exportVisits(list){
-  if(!list.length) return toast('Tidak ada data untuk diekspor');
-  const rows=list.map(v=>({ 'Tanggal':fmtDate(v.time), 'Jam':fmtTime(v.time), 'Sales':v.sales||'', 'ID Customer':v.customerId, 'Nama Customer':v.customerName,
-    'Alamat Customer':v.customerAddress||'', 'Latitude Check-in':+v.lat.toFixed(6), 'Longitude Check-in':+v.lng.toFixed(6), 'Akurasi GPS (m)':Math.round(v.acc),
-    'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
-    'Hasil':v.hasil||'', 'Nominal Order':v.nominal||'', 'Catatan':v.catatan||'', 'Nama File Foto':photoName(v), 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
-  const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
-  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');
-  const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});
-  const d=new Date(); saveBlob(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`Laporan_Kunjungan_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.xlsx`);
-}
-
-/* ---------------- SETTINGS ---------------- */
-function renderSettings(v){
-  v.innerHTML=`<h1>Pengaturan</h1><div class="sub">Data tersimpan di perangkat ini</div>
-  <h2>Profil sales</h2>
-  <div class="glass card"><div class="field" style="margin:0"><label>Nama sales (dicetak di foto)</label><input class="input" id="sName" value="${esc(SET.salesName)}" placeholder="mis. Andrian"></div></div>
-  <h2>Geotag & check-in</h2>
-  <div class="glass card">
-   <div class="field"><label>Radius maksimal dari lokasi pelanggan: <b id="rv">${SET.radius} m</b></label><input type="range" id="sRad" min="25" max="1000" step="25" value="${SET.radius}" style="width:100%;accent-color:#a855f7"></div>
-   <div class="setrow"><div><b>Wajib dalam radius</b><div class="sub" style="font-size:12.5px">Tolak check-in jika sales terlalu jauh dari pelanggan</div></div><label class="switch"><input type="checkbox" id="sStrict" ${SET.strict?'checked':''}><i></i></label></div>
-   ${window.AndroidBridge?`<div class="setrow"><div><b>Simpan foto otomatis ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div>`:''}
-  </div>
-  <h2>Database pelanggan</h2>
-  <div class="glass card">
-   <div class="sub" style="margin-bottom:12px">${S.customers.length} pelanggan, ${S.customers.filter(hasLoc).length} memiliki koordinat. Import Excel dengan format kolom yang sama (Nama, Alamat, Latitude, Longitude, Tags, Nomor Telepon, …). Pelanggan dengan ID yang sama akan diperbarui.</div>
-   <div class="btns"><button class="btn primary" id="imp">${IC.up} Import Excel</button><button class="btn ghost" id="expC">${IC.dl} Export Pelanggan</button></div>
+function renderSupMap(v){ renderMapCommon(v, S.customers, S.visits.filter(x=>sameDay(x.time,Date.now())), true); }
+function renderSupCustomers(v){
+  const sales=salesList();
+  v.innerHTML=`<div class="row between"><div><h1>Pelanggan</h1><div class="sub">${S.customers.length} pelanggan · ${S.customers.filter(hasLoc).length} punya koordinat</div></div></div>
+   <div class="btns" style="margin-top:12px"><button class="btn primary" id="addC">+ Tambah Pelanggan</button><button class="btn ghost" id="imp">${IC.up} Import Excel</button><button class="btn ghost" id="expC">${IC.dl} Export</button>
+   ${window.SEED_CUSTOMERS&&SEED_CUSTOMERS.length&&S.customers.length<SEED_CUSTOMERS.length?`<button class="btn ghost" id="seed">Muat data awal (${SEED_CUSTOMERS.length})</button>`:''}</div>
    <input type="file" id="impFile" accept=".xlsx,.xls,.csv" class="hidden">
-  </div>
-  <h2>Data kunjungan</h2>
-  <div class="glass card"><div class="sub" style="margin-bottom:12px">${S.visits.length} kunjungan tersimpan.</div>
-   <div class="btns"><button class="btn ghost" id="expAll">${IC.dl} Export Semua (Excel)</button><button class="btn danger" id="clr">Hapus Semua Kunjungan</button></div></div>
-  <div class="sub" style="text-align:center;margin:26px 0 10px">GeoVisit Sales v1.0 · Peta © OpenStreetMap contributors</div>`;
-  $('#sName').onchange=e=>{ SET.salesName=e.target.value.trim(); saveSettings(); toast('Nama disimpan'); };
-  $('#sRad').oninput=e=>{ SET.radius=+e.target.value; $('#rv').textContent=SET.radius+' m'; saveSettings(); };
-  $('#sStrict').onchange=e=>{ SET.strict=e.target.checked; saveSettings(); };
-  if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; saveSettings(); };
+   <div class="glass search">${IC.search}<input id="q" placeholder="Cari nama, alamat, kode…" value="${esc(S.q)}"></div>
+   <div class="chips">${[['all','Semua'],['unassigned','Belum dibagi'],['noloc','Tanpa lokasi'],...sales.map(s=>[s.uid,s.name])].map(([k,l])=>`<button class="chip ${S.filter===k?'on':''}" data-f="${esc(k)}">${esc(l)}</button>`).join('')}</div>
+   <div class="list grid" id="clist"></div>`;
+  if(!['all','unassigned','noloc',...sales.map(s=>s.uid)].includes(S.filter)) S.filter='all';
+  drawList=()=>{
+    const q=S.q.toLowerCase().trim();
+    const l=S.customers.filter(c=>{
+      if(S.filter==='unassigned' && c.salesId) return false;
+      if(S.filter==='noloc' && hasLoc(c)) return false;
+      if(!['all','unassigned','noloc'].includes(S.filter) && c.salesId!==S.filter) return false;
+      if(q && !(`${c.nama} ${c.alamat} ${c.kode} ${c.telp} ${c.id}`.toLowerCase().includes(q))) return false; return true; }).sort((a,b)=>a.nama.localeCompare(b.nama));
+    const el=$('#clist'); if(!el) return;
+    el.innerHTML=l.length? l.slice(0,400).map(c=>itemHTML(c,true)).join('') : '<div class="glass card empty">Tidak ada pelanggan.</div>'; bindItems(el);
+  };
+  $('#q').oninput=e=>{ S.q=e.target.value; drawList(); };
+  v.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{ S.filter=b.dataset.f; v.querySelectorAll('[data-f]').forEach(x=>x.classList.toggle('on',x===b)); drawList(); });
+  drawList();
+  $('#addC').onclick=()=>customerForm();
   $('#imp').onclick=()=>$('#impFile').click();
   $('#impFile').onchange=e=>importCustomers(e.target.files[0]);
   $('#expC').onclick=exportCustomers;
-  $('#expAll').onclick=()=>exportVisits([...S.visits].sort((a,b)=>b.time-a.time));
-  $('#clr').onclick=async()=>{ if(!confirmBox('Hapus SEMUA data kunjungan dan foto? Tindakan ini tidak bisa dibatalkan.')) return; await DB.clear('visits'); await DB.clear('photos'); S.visits=[]; render(); toast('Semua kunjungan dihapus'); };
+  if($('#seed')) $('#seed').onclick=async()=>{ if(!confirmBox(`Muat ${SEED_CUSTOMERS.length} pelanggan awal ke server?`)) return; await saveCustomers(SEED_CUSTOMERS); };
 }
-function normRow(r){
-  const g=(...keys)=>{ for(const k of Object.keys(r)){ const lk=k.toLowerCase(); if(keys.some(x=>lk.includes(x))) return r[k]; } return ''; };
-  const nama=String(g('nama','name')||'').trim(); if(!nama) return null;
-  const lat=parseFloat(String(g('latitude','lat')).replace(',','.')); const lng=parseFloat(String(g('longitude','lng','long')).replace(',','.'));
-  let id=String(g('id customer','id')||'').trim(); if(!id) id='C-'+nama.replace(/\W+/g,'_').toUpperCase();
-  return { id, nama, kota:String(g('kota','city')||''), alamat:String(g('alamat','address')||''), lat:isNaN(lat)?null:lat, lng:isNaN(lng)?null:lng,
-    hari:String(g('tags','hari','jadwal')||''), telp:String(g('telepon','phone','hp')||''), kode:String(g('kode','code')||'') };
+async function saveCustomers(list){
+  toast('Menyimpan '+list.length+' pelanggan…',8000);
+  try{
+    for(let i=0;i<list.length;i+=400){
+      const b=db.batch();
+      list.slice(i,i+400).forEach(c=>{ const {id,...rest}=c; const clean={}; Object.entries(rest).forEach(([k,v])=>{ if(v!==undefined) clean[k]=v; }); b.set(db.doc('customers/'+String(id).replace(/\//g,'_')),{...clean,updatedAt:Date.now()},{merge:true}); });
+      await b.commit();
+    }
+    toast(`✅ ${list.length} pelanggan tersimpan`);
+  }catch(e){ toast('Gagal: '+authErr(e),5000); }
 }
 async function importCustomers(file){
   if(!file) return;
@@ -397,236 +334,374 @@ async function importCustomers(file){
     const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
     const list=rows.map(normRow).filter(Boolean);
     if(!list.length) return toast('Tidak ada data pelanggan yang terbaca');
-    await DB.putMany('customers',list); S.customers=await DB.all('customers'); render();
-    toast(`${list.length} pelanggan berhasil diimport`);
+    // kolom "Sales" (opsional) → bagi ke sales berdasarkan nama/username
+    rows.forEach((r,i)=>{ const key=Object.keys(r).find(k=>/^sales$|nama sales|username sales/i.test(k)); if(key&&list[i]){ const n=String(r[key]).trim().toLowerCase(); const s=salesList().find(t=>t.name.toLowerCase()===n||showUser(t.email).toLowerCase()===n); if(s) list[i].salesId=s.uid; } });
+    await saveCustomers(list);
   }catch(e){ toast('Gagal membaca file: '+e.message); }
 }
 function exportCustomers(){
-  const rows=S.customers.map(c=>({'ID Customer':c.id,'Nama':c.nama,'Kota':c.kota,'Alamat':c.alamat,'Latitude':c.lat,'Longitude':c.lng,'Tags (separator: /)':c.hari,'Nomor Telepon':c.telp,'Kode Eksternal Customer':c.kode}));
+  const rows=S.customers.map(c=>({'ID Customer':c.id,'Nama':c.nama,'Kota':c.kota,'Alamat':c.alamat,'Latitude':c.lat,'Longitude':c.lng,'Tags (separator: /)':c.hari,'Nomor Telepon':c.telp,'Kode Eksternal Customer':c.kode,'Sales':(S.team.find(t=>t.uid===c.salesId)||{}).name||''}));
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Customers');
   saveBlob(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'Data_Pelanggan_GeoVisit.xlsx');
 }
+function renderTeam(v){
+  const team=[...S.team].sort((a,b)=>(a.role>b.role?-1:1)||a.name.localeCompare(b.name));
+  v.innerHTML=`<div class="row between"><div><h1>Tim</h1><div class="sub">${salesList().length} sales · ${team.filter(t=>t.role==='supervisor').length} supervisor</div></div><button class="btn primary" id="add">+ Tambah</button></div>
+   <div class="list grid" style="margin-top:14px">${team.map(t=>{ const n=S.visits.filter(x=>x.salesId===t.uid&&sameDay(x.time,Date.now())).length;
+     return `<button class="glass item" data-uid="${t.uid}"><div class="avatar ${t.active?'':'off'}">${esc(initials(t.name))}</div><div class="meta"><div class="name">${esc(t.name)}</div>
+     <div class="addr">${esc(showUser(t.email))} · ${t.role==='supervisor'?'Supervisor':'Sales'}</div>${t.active?'':'<span class="tag" style="color:#fda4af">Nonaktif</span>'}</div>
+     ${t.role==='sales'?`<span class="badge">${n} hari ini</span>`:''}</button>`; }).join('')}</div>
+   <h2>Akun saya</h2><div class="glass card row between"><div><b>${esc(S.profile.name)}</b><div class="sub">${esc(showUser(S.user.email))}</div></div><button class="btn danger" id="lo">Keluar</button></div>`;
+  $('#add').onclick=addMember; $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
+  v.querySelectorAll('[data-uid]').forEach(b=>b.onclick=()=>openMember(b.dataset.uid));
+}
+function addMember(){
+  const b=openSheet(`<div class="row between"><b style="font-size:19px">Tambah Anggota Tim</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   <div class="field" style="margin-top:14px"><label>Nama lengkap</label><input class="input" id="mName" placeholder="mis. Andrian Saputra"></div>
+   <div class="field"><label>Username (atau email)</label><input class="input" id="mUser" autocapitalize="none" placeholder="mis. andrian"></div>
+   <div class="field"><label>Password awal (min. 6 karakter)</label><input class="input" id="mPass" placeholder="mis. sales123"></div>
+   <div class="field"><label>Peran</label><select class="input" id="mRole"><option value="sales">Sales</option><option value="supervisor">Supervisor</option></select></div>
+   <button class="btn primary block" id="mGo">Buat Akun</button><div id="mErr" class="sub" style="color:#fda4af;margin-top:10px"></div>`);
+  $('#shClose',b).onclick=closeSheet;
+  $('#mGo',b).onclick=async()=>{
+    const name=$('#mName',b).value.trim(), user=$('#mUser',b).value.trim(), pw=$('#mPass',b).value, role=$('#mRole',b).value;
+    if(!name||!user) return $('#mErr',b).textContent='Nama dan username wajib diisi';
+    $('#mGo',b).disabled=true;
+    try{
+      let sec=firebase.apps.find(a=>a.name==='secondary') || firebase.initializeApp(FIREBASE_CONFIG,'secondary');
+      const sa=sec.auth(); if(window.USE_EMULATOR) try{ sa.useEmulator('http://127.0.0.1:9099',{disableWarnings:true}); }catch(e){}
+      await sa.setPersistence(firebase.auth.Auth.Persistence.NONE);
+      const email=toEmail(user);
+      const cred=await sa.createUserWithEmailAndPassword(email,pw); await sa.signOut();
+      await db.doc('users/'+cred.user.uid).set({name,email,role,active:true,createdAt:Date.now(),createdBy:S.user.uid});
+      closeSheet(); toast(`✅ Akun ${name} dibuat. Login: ${showUser(email)}`,5000);
+    }catch(e){ $('#mErr',b).textContent=authErr(e); $('#mGo',b).disabled=false; }
+  };
+}
+function openMember(uid){
+  const t=S.team.find(x=>x.uid===uid); if(!t) return;
+  const custs=S.customers.filter(c=>c.salesId===uid).length;
+  const vs=S.visits.filter(x=>x.salesId===uid).length;
+  const self=uid===S.user.uid;
+  const b=openSheet(`<div class="row" style="gap:14px"><div class="avatar" style="width:56px;height:56px;font-size:19px">${esc(initials(t.name))}</div><div style="flex:1"><div style="font-size:20px;font-weight:800">${esc(t.name)}</div><div class="sub">${esc(showUser(t.email))} · ${t.role==='supervisor'?'Supervisor':'Sales'}</div></div><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   <div class="kv"><span>Status</span><span>${t.active?'Aktif':'Nonaktif'}</span><span>Pelanggan</span><span>${custs} pelanggan dibagikan</span><span>Kunjungan</span><span>${vs} (periode terpilih)</span></div>
+   <div class="field"><label>Nama</label><input class="input" id="tName" value="${esc(t.name)}"></div>
+   <div class="btns"><button class="btn primary" id="tSave">Simpan Nama</button>
+   ${self?'':`<button class="btn ${t.active?'danger':'ghost'}" id="tAct">${t.active?'Nonaktifkan':'Aktifkan'}</button>`}
+   ${t.email.endsWith(USER_DOMAIN)?'':`<button class="btn ghost" id="tReset">Kirim Reset Password</button>`}</div>
+   ${t.role==='sales'?`<button class="btn ghost block" id="tVis" style="margin-top:10px">Lihat kunjungan ${esc(t.name.split(' ')[0])}</button>`:''}
+   <div class="sub" style="font-size:12.5px;margin-top:12px">Lupa password akun username? Nonaktifkan akun lama lalu buat akun baru.</div>`);
+  $('#shClose',b).onclick=closeSheet;
+  $('#tSave',b).onclick=async()=>{ await db.doc('users/'+uid).update({name:$('#tName',b).value.trim()}); toast('Tersimpan'); closeSheet(); };
+  if($('#tAct',b)) $('#tAct',b).onclick=async()=>{ await db.doc('users/'+uid).update({active:!t.active}); toast(t.active?'Akun dinonaktifkan':'Akun diaktifkan'); closeSheet(); };
+  if($('#tReset',b)) $('#tReset',b).onclick=async()=>{ try{ await auth.sendPasswordResetEmail(t.email); toast('Email reset dikirim ke '+t.email); }catch(e){ toast(authErr(e)); } };
+  if($('#tVis',b)) $('#tVis',b).onclick=()=>{ closeSheet(); S.histSales=uid; go('visits'); };
+}
+function renderGeoSettings(v){
+  const s=SET;
+  v.innerHTML=`<h1>Setting Auto Geotag</h1><div class="sub">Berlaku untuk semua sales secara otomatis</div>
+  <div class="home-grid"><div>
+  <h2>Lokasi & radius</h2>
+  <div class="glass card">
+   <div class="field"><label>Radius maksimal dari lokasi pelanggan: <b id="rv">${s.radius} m</b></label><input type="range" id="gRad" min="25" max="1000" step="25" value="${s.radius}" style="width:100%;accent-color:#a855f7"></div>
+   <div class="field"><label>Akurasi GPS minimal: <b id="av">±${s.maxAccuracy} m</b></label><input type="range" id="gAcc" min="10" max="500" step="10" value="${s.maxAccuracy}" style="width:100%;accent-color:#a855f7"><div class="sub" style="font-size:12px;margin-top:4px">Foto ditolak jika sinyal GPS lebih buruk dari ini</div></div>
+   ${toggle('gStrict','Wajib dalam radius','Sales tidak bisa check-in jika terlalu jauh dari pelanggan',s.strict)}
+  </div></div><div>
+  <h2>Foto & laporan</h2>
+  <div class="glass card">
+   ${toggle('gFront','Izinkan kamera depan','Untuk foto selfie di lokasi',s.allowFront)}
+   ${toggle('gNote','Catatan wajib diisi','Sales harus menulis catatan kunjungan',s.requireNote)}
+   ${toggle('gAll','Sales lihat pelanggan yang belum dibagi','Jika mati, sales hanya melihat pelanggan miliknya',s.salesSeeAll)}
+   ${toggle('gAdd','Sales boleh tambah pelanggan baru','Untuk toko baru (NOO) yang ditemukan di lapangan',s.salesAddCustomer)}
+   <div class="field" style="margin-top:12px"><label>Teks watermark di foto</label><input class="input" id="gWm" value="${esc(s.watermark)}" maxlength="30"></div>
+   <div class="field"><label>Nama perusahaan (opsional, dicetak di foto)</label><input class="input" id="gCo" value="${esc(s.companyName)}" maxlength="40"></div>
+  </div></div></div>
+  <button class="btn primary block" id="gSave" style="margin-top:16px;padding:16px">Simpan & Terapkan ke Semua Sales</button>
+  <div class="sub" style="text-align:center;margin:12px 0 30px;font-size:12.5px">${s.updatedAt?'Terakhir diubah '+fmtDate(s.updatedAt)+' '+fmtTime(s.updatedAt).slice(0,5):''}</div>`;
+  $('#gRad').oninput=e=>$('#rv').textContent=e.target.value+' m';
+  $('#gAcc').oninput=e=>$('#av').textContent='±'+e.target.value+' m';
+  $('#gSave').onclick=async()=>{
+    const d={ radius:+$('#gRad').value, maxAccuracy:+$('#gAcc').value, strict:$('#gStrict').checked, allowFront:$('#gFront').checked, requireNote:$('#gNote').checked, salesSeeAll:$('#gAll').checked, salesAddCustomer:$('#gAdd').checked,
+      watermark:$('#gWm').value.trim()||'GeoVisit', companyName:$('#gCo').value.trim(), updatedAt:Date.now(), updatedBy:S.user.uid };
+    try{ await db.doc('settings/geotag').set(d,{merge:true}); toast('✅ Setting diterapkan ke semua sales'); }catch(e){ toast('Gagal: '+authErr(e)); }
+  };
+}
+const toggle=(id,t,d,on)=>`<div class="setrow"><div><b>${t}</b><div class="sub" style="font-size:12.5px">${d}</div></div><label class="switch"><input type="checkbox" id="${id}" ${on?'checked':''}><i></i></label></div>`;
 
-/* ================= CHECK-IN + AUTO GEOTAG ================= */
+/* ---------------- shared: map ---------------- */
+function renderMapCommon(v, custs, todayVisits, sup){
+  const day=todayName(); const doneIds=new Set(todayVisits.map(x=>x.customerId));
+  v.innerHTML=`<div class="row between"><div><h1>Peta</h1><div class="sub"><span style="color:#f472b6">●</span> Rute hari ini &nbsp;<span style="color:#34d399">●</span> Sudah dikunjungi &nbsp;<span style="color:#93c5fd">●</span> Lainnya${sup?' &nbsp;<span style="color:#fbbf24">◆</span> Titik check-in':''}</div></div>
+    <button class="iconbtn glass" id="meBtn">${IC.target}</button></div><div class="glass mapwrap"><div id="bigmap"></div></div>`;
+  const withLoc=custs.filter(hasLoc);
+  const center= S.pos? [S.pos.lat,S.pos.lng] : withLoc.length? [withLoc[0].lat,withLoc[0].lng] : [-2.5,118];
+  S.map=L.map('bigmap').setView(center,13); tiles().addTo(S.map); const pts=[];
+  withLoc.forEach(c=>{ const done=doneIds.has(c.id), sch=scheduledOn(c,day);
+    const m=L.circleMarker([c.lat,c.lng],{radius:8,color:'#fff',weight:2,fillColor:done?'#34d399':sch?'#f472b6':'#93c5fd',fillOpacity:.95}).addTo(S.map);
+    m.bindPopup(`<b>${esc(c.nama)}</b><br><span style="opacity:.8">${esc(c.alamat)}</span><br><button class="btn primary" style="margin-top:8px;padding:8px 12px;font-size:13px" onclick="openCustomer('${esc(c.id)}')">Buka</button>`); pts.push([c.lat,c.lng]); });
+  if(sup) todayVisits.forEach(x=>{ const m=L.marker([x.lat,x.lng],{icon:L.divIcon({className:'',html:`<div class="ck-pin ${x.inRadius?'':'bad'}">${esc(initials(x.salesName))}</div>`,iconSize:[30,30],iconAnchor:[15,15]})}).addTo(S.map);
+    m.bindPopup(`<b>${esc(x.salesName)}</b> → ${esc(x.customerName)}<br>${fmtTime(x.time)} · ${x.distance!=null?fmtDist(x.distance):'?'}<br><button class="btn primary" style="margin-top:8px;padding:8px 12px;font-size:13px" onclick="openVisit('${esc(x.id)}')">Lihat foto</button>`); });
+  if(S.pos) S.meMarker=L.marker([S.pos.lat,S.pos.lng],{icon:meIcon(),zIndexOffset:1000}).addTo(S.map);
+  if((!S.pos||sup) && pts.length) S.map.fitBounds(pts,{padding:[30,30]});
+  $('#meBtn').onclick=()=>{ if(S.pos) S.map.setView([S.pos.lat,S.pos.lng],16); else toast('Lokasi belum tersedia'); };
+  setTimeout(()=>S.map&&S.map.invalidateSize(),200);
+}
+
+/* ---------------- customer detail ---------------- */
+function openCustomer(id){
+  const c=S.customers.find(x=>x.id===id); if(!c) return;
+  const vs=S.visits.filter(v=>v.customerId===id).sort((a,b)=>b.time-a.time);
+  const sup=S.role==='supervisor'; const d=distTo(c);
+  const b=openSheet(`
+   <div class="row" style="gap:14px"><div class="avatar" style="width:56px;height:56px;font-size:19px">${esc(initials(c.nama))}</div>
+    <div style="flex:1;min-width:0"><div style="font-size:20px;font-weight:800">${esc(c.nama)}</div><div class="sub">${hasLoc(c)?'Jarak dari Anda: <b data-dist="'+esc(c.id)+'">'+fmtDist(d)+'</b>':'Belum ada koordinat lokasi'}</div></div>
+    <button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   ${hasLoc(c)?'<div class="minimap" id="miniMap"></div>':''}
+   <div class="kv"><span>Alamat</span><span>${esc(c.alamat||'—')}${c.kota?', '+esc(c.kota):''}</span><span>Telepon</span><span>${esc(c.telp||'—')}</span><span>Jadwal</span><span>${esc(c.hari||'—')}</span>
+    <span>Kode</span><span>${esc(c.kode||'—')} · ID ${esc(c.id)}</span>${hasLoc(c)?`<span>Koordinat</span><span>${(+c.lat).toFixed(6)}, ${(+c.lng).toFixed(6)}</span>`:''}</div>
+   ${sup?`<div class="kv" style="margin-top:0"><span>Sales</span><span>${esc((S.team.find(t=>t.uid===c.salesId)||{}).name||'Belum dibagi')}</span></div><button class="btn primary block" id="cEdit">✏️ Edit Pelanggan & Titik Koordinat</button>`
+   :`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-in Kunjungan (Foto Geotag)</button>`}
+   <div class="btns" style="margin-top:10px">
+    ${hasLoc(c)?`<button class="btn ghost" id="shNav">${IC.nav} Navigasi</button>`:''}
+    ${c.telp?`<button class="btn ghost" id="shTel">${IC.phone} Telepon</button><button class="btn ghost" id="shWa">${IC.wa} WhatsApp</button>`:''}
+    <button class="btn ghost" id="shLoc">${IC.target} ${hasLoc(c)?'Perbarui':'Set'} Lokasi</button>
+   </div>
+   <h2 style="margin-left:0">Riwayat kunjungan (${vs.length})</h2>
+   ${vs.length? vs.slice(0,10).map(x=>visitItemHTML(x,sup)).join('') : '<div class="sub">Belum ada kunjungan.</div>'}`);
+  $('#shClose',b).onclick=closeSheet;
+  if($('#shCheckin',b)) $('#shCheckin',b).onclick=()=>{ closeSheet(); CI.open(c); };
+  if($('#cEdit',b)) $('#cEdit',b).onclick=()=>{ closeSheet(); setTimeout(()=>customerForm(c),50); };
+  if($('#shNav',b)) $('#shNav',b).onclick=()=>openExternal(`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}`);
+  if($('#shTel',b)) $('#shTel',b).onclick=()=>openExternal('tel:'+c.telp);
+  if($('#shWa',b)) $('#shWa',b).onclick=()=>openExternal('https://wa.me/'+waNumber(c.telp));
+  $('#shLoc',b).onclick=async()=>{
+    if(!S.pos || S.pos.approx) return toast('Lokasi GPS belum akurat, tunggu sebentar');
+    if(S.pos.acc>SET.maxAccuracy) return toast(`Akurasi GPS ±${Math.round(S.pos.acc)} m, perlu ≤ ±${SET.maxAccuracy} m`);
+    if(!confirmBox(`Simpan lokasi Anda sekarang (±${Math.round(S.pos.acc)} m) sebagai lokasi ${c.nama}?`)) return;
+    try{ await db.doc('customers/'+c.id).update({lat:S.pos.lat,lng:S.pos.lng,locUpdated:Date.now(),locBy:S.user.uid}); toast('Lokasi pelanggan diperbarui'); closeSheet(); }catch(e){ toast(authErr(e)); }
+  };
+  b.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
+  if(hasLoc(c)) setTimeout(()=>{
+    sheetMap=L.map('miniMap',{zoomControl:false,attributionControl:false}).setView([c.lat,c.lng],16);
+    tiles().addTo(sheetMap); L.circle([c.lat,c.lng],{radius:SET.radius,color:'#a855f7',weight:1,fillOpacity:.15}).addTo(sheetMap);
+    L.marker([c.lat,c.lng]).addTo(sheetMap); if(S.pos) L.marker([S.pos.lat,S.pos.lng],{icon:meIcon()}).addTo(sheetMap);
+  },60);
+}
+
+
+/* ---------------- tambah / edit pelanggan ---------------- */
+function parseCoords(t){
+  t=String(t||'').trim(); if(!t) return null;
+  try{ t=decodeURIComponent(t); }catch(e){}
+  const pats=[/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /@(-?\d+\.\d+),(-?\d+\.\d+)/, /[?&](?:q|ll|query|destination|center)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/, /(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)/];
+  for(const re of pats){ const m=t.match(re); if(m){ const lat=+m[1], lng=+m[2]; if(Math.abs(lat)<=90 && Math.abs(lng)<=180) return {lat,lng}; } }
+  return null;
+}
+function customerForm(c){
+  const edit=!!c; c=c||{}; const sup=S.role==='supervisor';
+  const days=['Senin','Selasa','Rabu','Kamis','Jumat','Sabtu','Minggu']; const sel=new Set(String(c.hari||'').split('/').map(x=>x.trim()).filter(Boolean));
+  let pt= hasLoc(c)? {lat:+c.lat,lng:+c.lng} : null;
+  const b=openSheet(`<div class="row between"><b style="font-size:19px">${edit?'Edit':'Tambah'} Pelanggan</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   <div class="field" style="margin-top:14px"><label>Nama toko / pelanggan *</label><input class="input" id="fNama" value="${esc(c.nama||'')}" placeholder="mis. MAJU JAYA MOTOR"></div>
+   <div class="field"><label>Titik koordinat (tempel dari Google Maps)</label>
+     <div class="row"><input class="input" id="fKoor" placeholder="1.158428, 104.026459 atau link Google Maps" value="${pt?pt.lat.toFixed(6)+', '+pt.lng.toFixed(6):''}"><button class="iconbtn glass" id="fGps" title="Pakai lokasi saya" style="flex:none">${IC.target}</button></div>
+     <div class="sub" id="fKoorMsg" style="font-size:12px;margin:6px 4px 0">Di Google Maps: tekan lama titik lokasi › salin angka koordinatnya. Atau ketuk peta di bawah.</div></div>
+   <div class="minimap" id="fMap" style="height:210px"></div>
+   <div class="field"><label>Alamat</label><textarea class="input" id="fAlamat" style="min-height:60px" placeholder="Terisi otomatis dari titik koordinat">${esc(c.alamat||'')}</textarea></div>
+   <div class="row" style="gap:10px"><div class="field" style="flex:1"><label>Kota</label><input class="input" id="fKota" value="${esc(c.kota||'')}"></div><div class="field" style="flex:1"><label>Telepon</label><input class="input" id="fTelp" inputmode="tel" value="${esc(c.telp||'')}"></div></div>
+   <div class="row" style="gap:10px"><div class="field" style="flex:1"><label>Kode eksternal</label><input class="input" id="fKode" value="${esc(c.kode||'')}"></div><div class="field" style="flex:1"><label>ID pelanggan</label><input class="input" id="fId" value="${esc(c.id||'')}" ${edit?'disabled':''} placeholder="otomatis"></div></div>
+   <div class="field"><label>Jadwal kunjungan</label><div class="chips" style="flex-wrap:wrap;padding-top:0">${days.map(d=>`<button class="chip ${sel.has(d)?'on':''}" data-day="${d}">${d}</button>`).join('')}</div></div>
+   ${sup?`<div class="field"><label>Dibagikan ke sales</label><select class="input" id="fSales"><option value="">— Belum dibagi (semua sales bisa lihat) —</option>${salesList().map(s=>`<option value="${s.uid}" ${c.salesId===s.uid?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>`:''}
+   <button class="btn primary block" id="fSave" style="padding:16px">${IC.check} ${edit?'Simpan Perubahan':'Tambah Pelanggan'}</button>
+   ${edit&&sup?`<button class="btn danger block" id="fDel" style="margin-top:10px">Hapus Pelanggan</button>`:''}<div id="fErr" class="sub" style="color:#fda4af;margin-top:10px"></div>`);
+  $('#shClose',b).onclick=closeSheet;
+  b.querySelectorAll('[data-day]').forEach(x=>x.onclick=()=>{ const d=x.dataset.day; sel.has(d)?sel.delete(d):sel.add(d); x.classList.toggle('on'); });
+  let marker=null;
+  const setPt=async(p,fromMap)=>{ pt=p; $('#fKoor',b).value=p.lat.toFixed(6)+', '+p.lng.toFixed(6);
+    if(marker) marker.setLatLng([p.lat,p.lng]); else if(sheetMap){ marker=L.marker([p.lat,p.lng],{draggable:true}).addTo(sheetMap); marker.on('dragend',e=>{ const l=e.target.getLatLng(); setPt({lat:l.lat,lng:l.lng},true); }); }
+    if(sheetMap && !fromMap) sheetMap.setView([p.lat,p.lng],17);
+    $('#fKoorMsg',b).textContent='✓ Titik koordinat tersimpan';
+    if(!$('#fAlamat',b).value.trim()){ const a=await reverseGeocode(p.lat,p.lng); if(!/offline|tidak ditemukan/i.test(a) && !$('#fAlamat',b).value.trim()) $('#fAlamat',b).value=a; } };
+  $('#fKoor',b).oninput=e=>{ const p=parseCoords(e.target.value); if(p) setPt(p); else $('#fKoorMsg',b).textContent= /goo\.gl|maps\.app/.test(e.target.value)? 'Link pendek belum bisa dibaca. Buka link-nya, lalu salin angka koordinat (mis. 1.158428, 104.026459).' : 'Format belum dikenali. Contoh: 1.158428, 104.026459'; };
+  $('#fGps',b).onclick=()=>{ if(!S.pos) return toast('Lokasi belum tersedia'); setPt({lat:S.pos.lat,lng:S.pos.lng}); };
+  setTimeout(()=>{
+    const ctr= pt || (S.pos?{lat:S.pos.lat,lng:S.pos.lng}:null) || (S.customers.find(hasLoc)||{lat:-2.5,lng:118});
+    sheetMap=L.map('fMap',{attributionControl:false}).setView([+ctr.lat,+ctr.lng], pt?17:13); tiles().addTo(sheetMap);
+    if(pt){ marker=L.marker([pt.lat,pt.lng],{draggable:true}).addTo(sheetMap); marker.on('dragend',e=>{ const l=e.target.getLatLng(); setPt({lat:l.lat,lng:l.lng},true); }); }
+    sheetMap.on('click',e=>setPt({lat:e.latlng.lat,lng:e.latlng.lng},true));
+  },60);
+  $('#fSave',b).onclick=async()=>{
+    const nama=$('#fNama',b).value.trim().toUpperCase(); if(!nama) return $('#fErr',b).textContent='Nama pelanggan wajib diisi';
+    if($('#fKoor',b).value.trim() && !pt) return $('#fErr',b).textContent='Titik koordinat belum valid';
+    let id=edit? c.id : ($('#fId',b).value.trim() || ('C'+Date.now().toString(36).toUpperCase())); id=id.replace(/\//g,'_');
+    if(!edit && S.customers.some(x=>x.id===id)) return $('#fErr',b).textContent='ID pelanggan sudah dipakai';
+    const data={ nama, alamat:$('#fAlamat',b).value.trim(), kota:$('#fKota',b).value.trim(), telp:$('#fTelp',b).value.trim(), kode:$('#fKode',b).value.trim(),
+      hari:days.filter(d=>sel.has(d)).join('/'), lat:pt?pt.lat:null, lng:pt?pt.lng:null, updatedAt:Date.now() };
+    if(sup) data.salesId=$('#fSales',b).value; else if(!edit){ data.salesId=S.user.uid; }
+    if(!edit){ data.createdAt=Date.now(); data.createdBy=S.user.uid; }
+    $('#fSave',b).disabled=true;
+    try{ const w=db.doc('customers/'+id).set(data,{merge:true}); await Promise.race([w,new Promise(r=>setTimeout(r,2000))]);
+      closeSheet(); toast(edit?'✅ Pelanggan diperbarui':'✅ Pelanggan ditambahkan & langsung muncul di HP sales'); }
+    catch(e){ $('#fErr',b).textContent=authErr(e); $('#fSave',b).disabled=false; }
+  };
+  if($('#fDel',b)) $('#fDel',b).onclick=async()=>{ if(!confirmBox(`Hapus pelanggan ${c.nama}? Riwayat kunjungan tetap tersimpan.`)) return; await db.doc('customers/'+c.id).delete(); closeSheet(); toast('Pelanggan dihapus'); };
+}
+
+/* ---------------- visit detail ---------------- */
+function b64ToBlob(b64){ const bin=atob(b64); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return new Blob([a],{type:'image/jpeg'}); }
+async function openVisit(id){
+  const v=S.visits.find(x=>x.id===id); if(!v) return;
+  const sup=S.role==='supervisor';
+  const b=openSheet(`<div class="row between"><div><b style="font-size:18px">${esc(v.customerName)}</b><div class="sub">👤 ${esc(v.salesName)}</div></div><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   <div id="phWrap" style="margin:12px 0"><img class="preview" src="${v.thumb||''}" style="filter:blur(2px)"><div class="sub" style="text-align:center;margin-top:6px"><span class="spinner"></span> Memuat foto…</div></div>
+   <div class="kv"><span>Waktu</span><span>${fmtDate(v.time)}, ${fmtTime(v.time)}</span>
+    <span>Koordinat</span><span>${(+v.lat).toFixed(6)}, ${(+v.lng).toFixed(6)} (±${Math.round(v.acc)} m)</span>
+    <span>Alamat GPS</span><span>${esc(v.address||'-')}</span>
+    <span>Jarak</span><span><span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'Tanpa lokasi pelanggan'} · ${v.inRadius?'Dalam radius':'Di luar radius'}</span> <span class="sub">(maks ${v.radius||'-'} m)</span></span>
+    <span>Hasil</span><span>${esc(v.hasil||'-')}${v.nominal?' · Rp '+Number(v.nominal).toLocaleString('id-ID'):''}</span>
+    <span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
+   <div class="btns"><button class="btn primary" id="dlp" disabled>${IC.dl} Simpan Foto</button><button class="btn ghost" id="maps">${IC.pin} Buka di Maps</button>${sup?'<button class="btn danger" id="delv">Hapus</button>':''}</div>`);
+  $('#shClose',b).onclick=closeSheet;
+  $('#maps',b).onclick=()=>openExternal(`https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}`);
+  if($('#delv',b)) $('#delv',b).onclick=async()=>{ if(!confirmBox('Hapus kunjungan ini beserta fotonya?')) return; const bt=db.batch(); bt.delete(db.doc('visits/'+id)); bt.delete(db.doc('photos/'+id)); await bt.commit(); closeSheet(); toast('Kunjungan dihapus'); };
+  try{
+    const p=await db.doc('photos/'+id).get();
+    if(!p.exists) throw new Error('none');
+    const blob=b64ToBlob(p.data().data); const url=URL.createObjectURL(blob);
+    if($('#phWrap',b)) $('#phWrap',b).innerHTML=`<img class="preview" src="${url}">`;
+    const dl=$('#dlp',b); if(dl){ dl.disabled=false; dl.onclick=()=>saveBlob(blob,photoName(v)); }
+  }catch(e){ if($('#phWrap',b)) $('#phWrap',b).innerHTML=`<img class="preview" src="${v.thumb||''}"><div class="sub" style="text-align:center;margin-top:6px">${navigator.onLine?'Foto belum ter-upload':'Offline: hanya pratinjau'}</div>`; }
+}
+function exportVisits(list){
+  if(!list.length) return toast('Tidak ada data untuk diekspor');
+  const rows=list.map(v=>({ 'Tanggal':fmtDate(v.time), 'Jam':fmtTime(v.time), 'Sales':v.salesName||'', 'ID Customer':v.customerId, 'Nama Customer':v.customerName,
+    'Alamat Customer':v.customerAddress||'', 'Latitude Check-in':+(+v.lat).toFixed(6), 'Longitude Check-in':+(+v.lng).toFixed(6), 'Akurasi GPS (m)':Math.round(v.acc),
+    'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Radius (m)':v.radius||'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
+    'Hasil':v.hasil||'', 'Nominal Order':v.nominal?+v.nominal:'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
+  const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
+  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');
+  const d=new Date(); saveBlob(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`Laporan_Kunjungan_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.xlsx`);
+}
+
+/* ================= CHECK-IN + AUTO GEOTAG (sales) ================= */
 const CI = {
   active:false, c:null, stream:null, facing:'environment', blob:null, fix:null, addr:'', step:'locate',
   el(){ return $('#checkin'); },
-  open(c){
-    CI.active=true; CI.c=c; CI.blob=null; CI.fix=null; CI.addr=''; CI.step='locate';
-    CI.el().classList.remove('hidden'); CI.renderLocate();
-    if(!S.pos) startGPS();
-  },
+  open(c){ CI.active=true; CI.c=c; CI.blob=null; CI.fix=null; CI.addr=''; CI.time=null; CI.step='locate'; CI.facing='environment'; CI.el().classList.remove('hidden'); CI.renderLocate(); if(!S.pos) startGPS(); },
   close(){ CI.stopCam(); CI.active=false; CI.el().classList.add('hidden'); CI.el().innerHTML=''; render(); },
-  bar(title){ return `<div class="bar"><button class="iconbtn glass" id="ciX">${IC.back}</button><b>${esc(title)}</b><span style="width:42px"></span></div>`; },
+  bar(t){ return `<div class="bar"><button class="iconbtn glass" id="ciX">${IC.back}</button><b>${esc(t)}</b><span style="width:42px"></span></div>`; },
   status(){
-    const c=CI.c; const p=S.pos;
-    if(!p) return {ready:false, d:null, msg:S.posErr||'Mencari sinyal GPS…', cls:''};
-    const d = hasLoc(c)? haversine(p.lat,p.lng,c.lat,c.lng) : null;
-    const allowed = d==null? true : d<=SET.radius;
-    let msg = d==null? 'Pelanggan belum punya koordinat. Lokasi check-in ini bisa disimpan sebagai lokasi pelanggan.' : allowed? `Anda berada dalam radius ${SET.radius} m dari pelanggan.` : `Anda di luar radius (${fmtDist(d)} dari pelanggan, maks ${SET.radius} m).`;
-    if(p.approx) msg+=' Lokasi hanya perkiraan (tanpa GPS).';
-    return {ready: allowed || !SET.strict, d, msg, cls: d==null?'warn': allowed?'ok':'bad', inRadius: d==null? false : allowed};
+    const c=CI.c, p=S.pos;
+    if(!p) return {ready:false,d:null,msg:S.posErr||'Mencari sinyal GPS…',cls:''};
+    const d=hasLoc(c)? haversine(p.lat,p.lng,c.lat,c.lng) : null;
+    const inR = d!=null && d<=SET.radius;
+    const accOk = !p.approx && p.acc<=SET.maxAccuracy;
+    let msg = d==null? 'Pelanggan belum punya koordinat. Lokasi check-in ini akan disimpan sebagai lokasi pelanggan.' : inR? `Anda berada dalam radius ${SET.radius} m dari pelanggan.` : `Anda di luar radius (${fmtDist(d)} dari pelanggan, maks ${SET.radius} m).`;
+    if(!accOk) msg+= p.approx? ' Lokasi hanya perkiraan, aktifkan GPS.' : ` Akurasi GPS ±${Math.round(p.acc)} m, tunggu hingga ≤ ±${SET.maxAccuracy} m.`;
+    const ready = accOk && (d==null || inR || !SET.strict);
+    return {ready,d,msg,cls:d==null?'warn':inR?'ok':'bad',inRadius:inR};
   },
   renderLocate(){
     const st=CI.status();
-    CI.el().innerHTML = CI.bar('Check-in Kunjungan')+`<div class="pane">
+    CI.el().innerHTML=CI.bar('Check-in Kunjungan')+`<div class="pane">
       <div style="text-align:center"><div style="font-size:22px;font-weight:800">${esc(CI.c.nama)}</div><div class="sub">${esc(CI.c.alamat||'')}</div></div>
       <div class="radar"><div class="core">${IC.pin}</div></div>
       <div class="dist" id="ciDist">${st.d!=null?fmtDist(st.d):(S.pos?'—':'<span class="spinner"></span>')}</div>
       <div style="text-align:center;margin:6px 0 18px"><span class="badge ${st.cls}" id="ciBadge">${st.d==null?(S.pos?'Tanpa lokasi pelanggan':'Mencari GPS'):(st.cls==='ok'?'Dalam radius':'Di luar radius')}</span></div>
-      <div class="glass card"><div id="ciMsg" style="font-size:14px">${esc(st.msg)}</div>
-        <div class="sub" id="ciAcc" style="font-size:12.5px;margin-top:6px">${S.pos?`Akurasi GPS ±${Math.round(S.pos.acc)} m · ${S.pos.lat.toFixed(6)}, ${S.pos.lng.toFixed(6)}`:''}</div></div>
+      <div class="glass card"><div id="ciMsg" style="font-size:14px">${esc(st.msg)}</div><div class="sub" id="ciAcc" style="font-size:12.5px;margin-top:6px">${S.pos?`Akurasi GPS ±${Math.round(S.pos.acc)} m · ${S.pos.lat.toFixed(6)}, ${S.pos.lng.toFixed(6)}`:''}</div></div>
       <button class="btn primary block" id="ciGo" style="padding:17px" ${st.ready?'':'disabled'}>${IC.cam} Ambil Foto Geotag</button>
-      ${SET.strict?'<div class="sub" style="text-align:center;margin-top:10px;font-size:12.5px">Radius & aturan bisa diubah di Pengaturan</div>':''}
-    </div>`;
+      <div class="sub" style="text-align:center;margin-top:10px;font-size:12.5px">Aturan: radius ${SET.radius} m${SET.strict?' (wajib)':''} · akurasi ≤ ±${SET.maxAccuracy} m</div></div>`;
     $('#ciX').onclick=CI.close; $('#ciGo').onclick=CI.startCam;
   },
   update(){
-    if(CI.step!=='locate') return;
-    const st=CI.status(); const g=$('#ciGo'); if(!g) return;
+    if(CI.step!=='locate') return; const st=CI.status(); const g=$('#ciGo'); if(!g) return;
     $('#ciDist').textContent= st.d!=null? fmtDist(st.d) : '—';
     const bd=$('#ciBadge'); bd.className='badge '+st.cls; bd.textContent= st.d==null?'Tanpa lokasi pelanggan':(st.cls==='ok'?'Dalam radius':'Di luar radius');
-    $('#ciMsg').textContent=st.msg; $('#ciAcc').textContent=`Akurasi GPS ±${Math.round(S.pos.acc)} m · ${S.pos.lat.toFixed(6)}, ${S.pos.lng.toFixed(6)}`;
-    g.disabled=!st.ready;
+    $('#ciMsg').textContent=st.msg; $('#ciAcc').textContent=`Akurasi GPS ±${Math.round(S.pos.acc)} m · ${S.pos.lat.toFixed(6)}, ${S.pos.lng.toFixed(6)}`; g.disabled=!st.ready;
   },
   async startCam(){
-    CI.step='camera';
-    CI.fix={...S.pos}; CI.addrP=reverseGeocode(CI.fix.lat,CI.fix.lng).then(a=>CI.addr=a);
-    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ return CI.fileFallback(); }
-    CI.el().innerHTML = CI.bar('Foto Kunjungan')+`<div class="cam"><video id="ciVid" autoplay playsinline muted></video>
-      <div class="live glass" id="ciLive"></div><button class="shoot" id="ciShoot" aria-label="Ambil foto"></button>
-      <button class="iconbtn glass flip" id="ciFlip">${IC.flip}</button></div>`;
+    CI.step='camera'; CI.fix={...S.pos}; CI.addrP=reverseGeocode(CI.fix.lat,CI.fix.lng).then(a=>CI.addr=a);
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return CI.fileFallback();
+    CI.el().innerHTML=CI.bar('Foto Kunjungan')+`<div class="cam"><video id="ciVid" autoplay playsinline muted></video><div class="live glass" id="ciLive"></div><button class="shoot" id="ciShoot" aria-label="Ambil foto"></button>
+      ${SET.allowFront?`<button class="iconbtn glass flip" id="ciFlip">${IC.flip}</button>`:''}</div>`;
     $('#ciX').onclick=()=>{ CI.stopCam(); CI.step='locate'; CI.renderLocate(); };
-    $('#ciFlip').onclick=()=>{ CI.facing= CI.facing==='environment'?'user':'environment'; CI.openStream(); };
-    $('#ciShoot').onclick=CI.capture;
-    CI.liveTimer=setInterval(CI.drawLive,1000); CI.drawLive();
-    await CI.openStream();
+    if($('#ciFlip')) $('#ciFlip').onclick=()=>{ CI.facing=CI.facing==='environment'?'user':'environment'; CI.openStream(); };
+    $('#ciShoot').onclick=CI.capture; CI.liveTimer=setInterval(CI.drawLive,1000); CI.drawLive(); await CI.openStream();
   },
-  drawLive(){
-    const el=$('#ciLive'); if(!el) return; const p=S.pos||CI.fix; const n=new Date();
-    el.innerHTML=`<b>${esc(CI.c.nama)}</b><br>${esc(CI.addr||'Mengambil alamat…')}<br>${p.lat.toFixed(6)}, ${p.lng.toFixed(6)} · ±${Math.round(p.acc)} m<br>${fmtDate(n)} · ${fmtTime(n)}`;
-  },
-  async openStream(){
-    CI.stopStream();
-    try{
-      CI.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:CI.facing},width:{ideal:1920},height:{ideal:1080}},audio:false});
-      const v=$('#ciVid'); v.srcObject=CI.stream; await v.play().catch(()=>{});
-    }catch(e){ toast('Kamera tidak bisa dibuka: '+(e.name==='NotAllowedError'?'izin kamera ditolak':e.message)); CI.fileFallback(); }
-  },
-  fileFallback(){
-    CI.stopCam();
-    CI.el().innerHTML = CI.bar('Foto Kunjungan')+`<div class="pane"><div class="glass card" style="text-align:center"><p>Pilih / ambil foto dari kamera perangkat.</p>
-      <label class="btn primary block">${IC.cam} Buka Kamera<input type="file" accept="image/*" capture="environment" id="ciFile" class="hidden"></label></div></div>`;
+  drawLive(){ const el=$('#ciLive'); if(!el) return; const p=S.pos||CI.fix; const n=new Date();
+    el.innerHTML=`<b>${esc(CI.c.nama)}</b><br>${esc(CI.addr||'Mengambil alamat…')}<br>${p.lat.toFixed(6)}, ${p.lng.toFixed(6)} · ±${Math.round(p.acc)} m<br>${fmtDate(n)} · ${fmtTime(n)}`; },
+  async openStream(){ CI.stopStream();
+    try{ CI.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:CI.facing},width:{ideal:1920},height:{ideal:1080}},audio:false}); const v=$('#ciVid'); v.srcObject=CI.stream; await v.play().catch(()=>{}); }
+    catch(e){ toast('Kamera tidak bisa dibuka: '+(e.name==='NotAllowedError'?'izin kamera ditolak':e.message)); CI.fileFallback(); } },
+  fileFallback(){ CI.stopCam();
+    CI.el().innerHTML=CI.bar('Foto Kunjungan')+`<div class="pane"><div class="glass card" style="text-align:center"><p>Ambil foto dari kamera perangkat.</p><label class="btn primary block">${IC.cam} Buka Kamera<input type="file" accept="image/*" capture="environment" id="ciFile" class="hidden"></label></div></div>`;
     $('#ciX').onclick=()=>{ CI.step='locate'; CI.renderLocate(); };
-    $('#ciFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const img=await loadImg(URL.createObjectURL(f)); CI.process(img,img.naturalWidth,img.naturalHeight,false); };
-  },
+    $('#ciFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const img=await loadImg(URL.createObjectURL(f)); CI.time=Date.now(); CI.process(img,img.naturalWidth,img.naturalHeight,false); }; },
   stopStream(){ if(CI.stream){ CI.stream.getTracks().forEach(t=>t.stop()); CI.stream=null; } },
   stopCam(){ CI.stopStream(); clearInterval(CI.liveTimer); },
-  capture(){
-    const v=$('#ciVid'); if(!v||!v.videoWidth) return toast('Kamera belum siap');
-    CI.fix = S.pos? {...S.pos} : CI.fix; CI.time=Date.now();
-    CI.process(v, v.videoWidth, v.videoHeight, CI.facing==='user');
-  },
+  capture(){ const v=$('#ciVid'); if(!v||!v.videoWidth) return toast('Kamera belum siap'); CI.fix=S.pos?{...S.pos}:CI.fix; CI.time=Date.now(); CI.process(v,v.videoWidth,v.videoHeight,CI.facing==='user'); },
   async process(src,w,h,mirror){
-    CI.stopCam(); CI.step='review';
-    CI.time = CI.time || Date.now();
-    CI.el().innerHTML = CI.bar('Memproses foto…')+`<div class="pane" style="text-align:center;padding-top:40vh"><span class="spinner"></span><div class="sub" style="margin-top:12px">Menambahkan geotag ke foto…</div></div>`;
-    await Promise.race([CI.addrP, new Promise(r=>setTimeout(r,6000))]);
-    if(!CI.addr) CI.addr= await reverseGeocode(CI.fix.lat,CI.fix.lng);
-    const st=CI.status();
-    const d = hasLoc(CI.c)? haversine(CI.fix.lat,CI.fix.lng,CI.c.lat,CI.c.lng) : null;
-    CI.meta={ distance:d, inRadius: d!=null && d<=SET.radius };
-    CI.blob = await stampPhoto(src,w,h,mirror,{ cust:CI.c, fix:CI.fix, addr:CI.addr, time:CI.time, dist:d, inRadius:CI.meta.inRadius, sales:SET.salesName });
+    CI.stopCam(); CI.step='review'; CI.time=CI.time||Date.now();
+    CI.el().innerHTML=CI.bar('Memproses foto…')+`<div class="pane" style="text-align:center;padding-top:40vh"><span class="spinner"></span><div class="sub" style="margin-top:12px">Menambahkan geotag ke foto…</div></div>`;
+    await Promise.race([CI.addrP,new Promise(r=>setTimeout(r,6000))]);
+    if(!CI.addr) CI.addr=await reverseGeocode(CI.fix.lat,CI.fix.lng);
+    if(/offline|tidak ditemukan|belum tersedia/i.test(CI.addr) && CI.c.alamat) CI.addr=CI.c.alamat+' (alamat pelanggan)';
+    const d=hasLoc(CI.c)? haversine(CI.fix.lat,CI.fix.lng,CI.c.lat,CI.c.lng) : null;
+    CI.meta={distance:d, inRadius:d!=null&&d<=SET.radius};
+    CI.blob=await stampPhoto(src,w,h,mirror,{cust:CI.c,fix:CI.fix,addr:CI.addr,time:CI.time,dist:d,inRadius:CI.meta.inRadius,sales:S.profile.name+(SET.companyName?' · '+SET.companyName:''),watermark:SET.watermark});
     CI.renderReview();
   },
   renderReview(){
     const url=URL.createObjectURL(CI.blob);
-    CI.el().innerHTML = CI.bar('Simpan Kunjungan')+`<div class="pane">
-      <img class="preview" src="${url}">
+    CI.el().innerHTML=CI.bar('Simpan Kunjungan')+`<div class="pane"><img class="preview" src="${url}">
       <div class="row" style="margin:12px 0"><span class="badge ${CI.meta.inRadius?'ok':'bad'}">${CI.meta.distance!=null?fmtDist(CI.meta.distance)+' dari pelanggan':'Pelanggan tanpa koordinat'}</span><span class="badge">±${Math.round(CI.fix.acc)} m</span></div>
       <div class="field"><label>Hasil kunjungan</label><div class="chips" style="flex-wrap:wrap;padding-top:0">${HASIL.map((h,i)=>`<button class="chip ${i===0?'on':''}" data-hs="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>
       <div class="field"><label>Nominal order (opsional)</label><input class="input" id="ciNom" inputmode="numeric" placeholder="Rp"></div>
-      <div class="field"><label>Catatan</label><textarea class="input" id="ciNote" placeholder="Catatan kunjungan…"></textarea></div>
-      ${!hasLoc(CI.c)?`<div class="setrow"><div><b>Jadikan lokasi pelanggan</b><div class="sub" style="font-size:12.5px">Simpan koordinat ini ke data pelanggan</div></div><label class="switch"><input type="checkbox" id="ciSetLoc" ${CI.fix.approx?'':'checked'}><i></i></label></div>`:''}
-      <div class="btns" style="margin-top:14px"><button class="btn ghost" id="ciRetake">${IC.cam} Foto Ulang</button><button class="btn primary" id="ciSave">${IC.check} Simpan</button></div>
-    </div>`;
+      <div class="field"><label>Catatan${SET.requireNote?' (wajib)':''}</label><textarea class="input" id="ciNote" placeholder="Catatan kunjungan…"></textarea></div>
+      <div class="btns" style="margin-top:14px"><button class="btn ghost" id="ciRetake">${IC.cam} Foto Ulang</button><button class="btn primary" id="ciSave">${IC.check} Simpan</button></div></div>`;
     let hasil=HASIL[0];
     CI.el().querySelectorAll('[data-hs]').forEach(b=>b.onclick=()=>{ hasil=b.dataset.hs; CI.el().querySelectorAll('[data-hs]').forEach(x=>x.classList.toggle('on',x===b)); });
     $('#ciNom').oninput=e=>{ const n=e.target.value.replace(/\D/g,''); e.target.value=n?Number(n).toLocaleString('id-ID'):''; };
-    $('#ciX').onclick=CI.close;
-    $('#ciRetake').onclick=()=>{ CI.time=null; CI.startCam(); };
+    $('#ciX').onclick=CI.close; $('#ciRetake').onclick=()=>{ CI.time=null; CI.startCam(); };
     $('#ciSave').onclick=async()=>{
-      $('#ciSave').disabled=true;
-      const c=CI.c;
-      const thumb=await makeThumb(CI.blob);
-      const visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat, time:CI.time, lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, approx:!!CI.fix.approx,
-        address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius, hasil, nominal:$('#ciNom').value.replace(/\D/g,''), catatan:$('#ciNote').value.trim(), sales:SET.salesName, thumb };
-      const id=await DB.put('visits',visit); visit.id=id; await DB.put('photos',CI.blob,id); S.visits.push(visit);
-      if($('#ciSetLoc') && $('#ciSetLoc').checked){ c.lat=CI.fix.lat; c.lng=CI.fix.lng; c.locUpdated=Date.now(); await DB.put('customers',c); }
-      if(window.AndroidBridge && SET.autoGallery) saveBlob(CI.blob,photoName(visit),true);
-      toast('✅ Kunjungan tersimpan'); CI.close();
+      const note=$('#ciNote').value.trim(); if(SET.requireNote && !note) return toast('Catatan wajib diisi');
+      $('#ciSave').disabled=true; $('#ciSave').innerHTML='<span class="spinner"></span>';
+      try{
+        const c=CI.c; const thumb=await makeThumb(CI.blob); const photo=await photoB64(CI.blob);
+        const ref=db.collection('visits').doc();
+        const visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time,
+          lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius,
+          hasil, nominal:$('#ciNom').value.replace(/\D/g,''), catatan:note, thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
+        const b=db.batch(); b.set(ref,visit); b.set(db.doc('photos/'+ref.id),{salesId:S.user.uid, data:photo});
+        if(!hasLoc(c) && !CI.fix.approx) b.update(db.doc('customers/'+c.id),{lat:CI.fix.lat,lng:CI.fix.lng,locUpdated:Date.now(),locBy:S.user.uid});
+        const commit=b.commit();   // offline: tersimpan di antrian & terkirim otomatis saat ada sinyal
+        await Promise.race([commit,new Promise(r=>setTimeout(r,2500))]);
+        if(window.AndroidBridge && SET.autoGallery) saveBlob(CI.blob,photoName({...visit}),true);
+        toast(navigator.onLine?'✅ Kunjungan tersimpan & terkirim ke supervisor':'✅ Tersimpan. Akan terkirim otomatis saat ada sinyal',3500); CI.close();
+      }catch(e){ toast('Gagal menyimpan: '+authErr(e),5000); $('#ciSave').disabled=false; $('#ciSave').textContent='Simpan'; }
     };
   },
 };
-
-function loadImg(src){ return new Promise((res,rej)=>{ const i=new Image(); i.crossOrigin='anonymous'; i.onload=()=>res(i); i.onerror=rej; i.src=src; }); }
-async function makeThumb(blob){
-  const img=await loadImg(URL.createObjectURL(blob)); const s=200/Math.max(img.width,img.height);
-  const c=document.createElement('canvas'); c.width=img.width*s; c.height=img.height*s; c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-  return c.toDataURL('image/jpeg',.7);
-}
-function wrapText(ctx,text,maxW){
-  const words=String(text).split(' '); const lines=[]; let line='';
-  for(const w of words){ const t=line?line+' '+w:w; if(ctx.measureText(t).width>maxW && line){ lines.push(line); line=w; } else line=t; }
-  if(line) lines.push(line); return lines;
-}
-function rrect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
-
-/* ---- AUTO GEOTAG: cetak info lokasi ke foto ---- */
-async function stampPhoto(src,w,h,mirror,info){
-  const max=1920; const sc=Math.min(1,max/Math.max(w,h));
-  const W=Math.round(w*sc), H=Math.round(h*sc);
-  const cv=document.createElement('canvas'); cv.width=W; cv.height=H; const x=cv.getContext('2d');
-  if(mirror){ x.translate(W,0); x.scale(-1,1); } x.drawImage(src,0,0,W,H); x.setTransform(1,0,0,1,0,0);
-
-  const u=Math.max(W,H)/1000;             // unit skala
-  const m=Math.round(14*u), pad_=Math.round(16*u);
-  const mapS=Math.round(Math.min(W,H)*0.26);
-  const font='-apple-system,"Segoe UI",Roboto,Arial,sans-serif';
-  const t=new Date(info.time); const f=info.fix;
-  const lines=[];
-  x.font=`600 ${Math.round(16*u)}px ${font}`;
-  const textW=W-m*2-pad_*3-mapS;
-  wrapText(x,info.addr||'-',textW).slice(0,3).forEach(l=>lines.push(['addr',l]));
-  lines.push(['n',`Lat ${f.lat.toFixed(6)}°  Long ${f.lng.toFixed(6)}°  ±${Math.round(f.acc)} m${f.approx?' (perkiraan)':''}`]);
-  lines.push(['n',`${fmtDate(t)}  ${fmtTime(t)}`]);
-  const st = info.dist==null? 'Lokasi pelanggan belum terdaftar' : `Jarak ke pelanggan ${fmtDist(info.dist)} · ${info.inRadius?'DALAM RADIUS ✓':'DI LUAR RADIUS ✗'}`;
-  lines.push(['s',st]);
-  if(info.sales) lines.push(['n','Sales: '+info.sales]);
-  const titleH=Math.round(26*u), lineH=Math.round(22*u);
-  const boxH=Math.max(mapS, pad_*2+titleH+lineH*lines.length+Math.round(6*u));
-  const bx=m, by=H-m-boxH, bw=W-m*2;
-
-  // panel glass gelap
-  x.save(); rrect(x,bx,by,bw,boxH,Math.round(18*u)); x.clip();
-  const g=x.createLinearGradient(bx,by,bx+bw,by+boxH); g.addColorStop(0,'rgba(40,20,90,0.72)'); g.addColorStop(1,'rgba(10,30,70,0.72)');
-  x.fillStyle=g; x.fillRect(bx,by,bw,boxH);
-  // mini map
-  const mx=bx+bw-mapS, my=by+(boxH-mapS)/2;
-  try{ await drawMiniMap(x,f.lat,f.lng,mx,by,mapS,boxH,u); }catch(e){ x.fillStyle='rgba(255,255,255,.08)'; x.fillRect(mx,by,mapS,boxH); }
-  x.restore();
-  x.strokeStyle='rgba(255,255,255,.35)'; x.lineWidth=Math.max(1,1.2*u); rrect(x,bx,by,bw,boxH,Math.round(18*u)); x.stroke();
-  // gradient accent bar
-  const ag=x.createLinearGradient(bx,by,bx,by+boxH); ag.addColorStop(0,'#ff5fa2'); ag.addColorStop(.5,'#a855f7'); ag.addColorStop(1,'#38bdf8');
-  x.fillStyle=ag; rrect(x,bx+pad_*.6,by+pad_,Math.round(5*u),boxH-pad_*2,3*u); x.fill();
-
-  // teks
-  let ty=by+pad_+titleH*.8; const tx=bx+pad_*1.5;
-  x.fillStyle='#fff'; x.font=`800 ${Math.round(22*u)}px ${font}`; x.shadowColor='rgba(0,0,0,.5)'; x.shadowBlur=4*u;
-  x.fillText(String(info.cust.nama).slice(0,48),tx,ty); ty+=titleH*.35+lineH*.9;
-  for(const [k,l] of lines){
-    if(k==='s'){ x.font=`700 ${Math.round(15.5*u)}px ${font}`; x.fillStyle= info.dist==null?'#fde68a': info.inRadius?'#6ee7b7':'#fda4af'; }
-    else { x.font=`${k==='addr'?600:500} ${Math.round(15.5*u)}px ${font}`; x.fillStyle= k==='addr'?'#fff':'rgba(255,255,255,.88)'; }
-    x.fillText(l,tx,ty); ty+=lineH;
+/* foto untuk server: maks ~850KB base64 (batas dokumen Firestore 1MB) */
+async function photoB64(blob){
+  const img=await loadImg(URL.createObjectURL(blob));
+  for(const [max,q] of [[1600,.82],[1400,.75],[1200,.7],[1000,.65],[800,.6]]){
+    const s=Math.min(1,max/Math.max(img.width,img.height)); const c=document.createElement('canvas'); c.width=Math.round(img.width*s); c.height=Math.round(img.height*s);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height); const d=c.toDataURL('image/jpeg',q).split(',')[1];
+    if(d.length<850000) return d;
   }
-  // watermark
-  x.shadowBlur=6*u; x.font=`800 ${Math.round(17*u)}px ${font}`; x.fillStyle='rgba(255,255,255,.92)';
-  const wm='📍 GeoVisit'; x.fillText(wm, W-m-x.measureText(wm).width, m+Math.round(20*u));
-  x.shadowBlur=0;
-  return await new Promise(r=>cv.toBlob(r,'image/jpeg',0.9));
+  throw new Error('Foto terlalu besar');
 }
-async function drawMiniMap(x,lat,lng,dx,dy,dw,dh,u){
-  const z=17; const n=2**z;
-  const fx=(lng+180)/360*n; const fy=(1-Math.log(Math.tan(lat*Math.PI/180)+1/Math.cos(lat*Math.PI/180))/Math.PI)/2*n;
-  const tx=Math.floor(fx), ty=Math.floor(fy);
-  // ambil 3x3 tile di sekitar titik
-  const tiles=[]; for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++) tiles.push([tx+i,ty+j]);
-  const imgs=await Promise.all(tiles.map(([a,b])=>Promise.race([loadImg(`https://tile.openstreetmap.org/${z}/${a}/${b}.png`),new Promise((_,r)=>setTimeout(()=>r('timeout'),5000))]).catch(()=>null)));
-  if(imgs.every(i=>!i)) throw new Error('no tiles');
-  const scale=dw/256*1.15; // tampilkan ~0.87 tile lebar
-  const cx=dx+dw/2, cy=dy+dh/2;
-  x.fillStyle='#ddd'; x.fillRect(dx,dy,dw,dh);
-  tiles.forEach(([a,b],k)=>{ const im=imgs[k]; if(!im) return; x.drawImage(im, cx+(a-fx)*256*scale, cy+(b-fy)*256*scale, 256*scale+1, 256*scale+1); });
-  // pin
-  const r=Math.round(11*u);
-  x.fillStyle='rgba(168,85,247,.25)'; x.beginPath(); x.arc(cx,cy,r*2.2,0,7); x.fill();
-  x.fillStyle='#ef4444'; x.strokeStyle='#fff'; x.lineWidth=3*u; x.beginPath(); x.arc(cx,cy,r,0,7); x.fill(); x.stroke();
-  x.font=`600 ${Math.round(9*u)}px Arial`; x.fillStyle='rgba(0,0,0,.6)'; x.fillText('© OpenStreetMap',dx+4*u,dy+dh-5*u);
-}
+function confirmBox(m){ return window.confirm(m); }
 
 /* ---------------- boot ---------------- */
 (async function boot(){
-  try{
-    await DB.open();
-    S.customers=await DB.all('customers');
-    if(!S.customers.length && window.SEED_CUSTOMERS){ await DB.putMany('customers',SEED_CUSTOMERS); S.customers=await DB.all('customers'); }
-    S.visits=await DB.all('visits');
-  }catch(e){ toast('Penyimpanan tidak tersedia: '+e.message,6000); S.customers=window.SEED_CUSTOMERS||[]; }
-  render();
-  startGPS();
-  if(!SET.salesName) setTimeout(()=>{ const b=openSheet(`<div style="font-size:22px;font-weight:800;margin-bottom:6px">Selamat datang di <span class="grad-text">GeoVisit</span> 👋</div>
-    <div class="sub" style="margin-bottom:16px">Masukkan nama Anda. Nama ini dicetak di setiap foto kunjungan.</div>
-    <div class="field"><input class="input" id="wName" placeholder="Nama sales"></div><button class="btn primary block" id="wGo">Mulai</button>`);
-    $('#wGo',b).onclick=()=>{ SET.salesName=$('#wName',b).value.trim(); saveSettings(); closeSheet(); render(); }; },400);
+  if(!initFirebase()){ render(); return; }
+  $('#view').innerHTML='<div class="login"><span class="spinner"></span></div>';
+  await checkSetup();
+  auth.onAuthStateChanged(async u=>{
+    if(u){ try{ await loadProfile(u); }catch(e){ toast(authErr(e),4000); S.user=null; render(); } }
+    else { S.user=null; S.profile=null; S.role=null; buildTabbar(); render(); }
+  });
   if('serviceWorker' in navigator && location.protocol==='https:' && !window.AndroidBridge){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 })();
