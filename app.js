@@ -30,7 +30,7 @@ function authErr(e){
 
 /* ---------------- navigation ---------------- */
 const TABS = {
-  sales: [ ['route','Rute',IC.pin], ['map','Peta','<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>'], ['history','Kunjungan',IC.cam], ['account','Akun','<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.3-6.5 8-6.5s7 2 8 6.5"/></svg>'] ],
+  sales: [ ['visit','Visit','<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="17" rx="3"/><path d="M9 3v3M15 3v3M8.5 13l2.5 2.5 4.5-5"/></svg>'], ['route','Pelanggan',IC.pin], ['map','Peta','<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>'], ['history','Riwayat','<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>'], ['account','Akun','<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.3-6.5 8-6.5s7 2 8 6.5"/></svg>'] ],
   supervisor: [ ['dash','Dashboard','<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>'],
     ['visits','Kunjungan',IC.cam], ['map','Peta','<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>'],
     ['customers','Pelanggan','<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.2c2.7.2 4.6 2 5 4.8"/></svg>'],
@@ -52,7 +52,7 @@ function render(){
   if(!S.user||!S.profile) return renderLogin(v);
   const views = S.role==='supervisor'
     ? {dash:renderDash, visits:renderVisits, map:renderSupMap, customers:renderSupCustomers, team:renderTeam, geo:renderGeoSettings}
-    : {route:renderRoute, map:renderSalesMap, history:renderMyVisits, account:renderAccount};
+    : {visit:renderSalesVisit, route:renderRoute, map:renderSalesMap, history:renderMyVisits, account:renderAccount};
   (views[S.tab]||Object.values(views)[0])(v);
 }
 window.appBack = function(){
@@ -170,17 +170,7 @@ function renderRoute(v){
   const day=todayName(); const list=myCustomers();
   const sched=list.filter(c=>scheduledOn(c,day));
   const doneIds=new Set(S.visits.filter(x=>sameDay(x.time,Date.now())).map(x=>x.customerId));
-  const done=sched.filter(c=>doneIds.has(c.id)).length; const pct=sched.length?Math.round(done/sched.length*100):0;
-  const todayVisits=S.visits.filter(x=>sameDay(x.time,Date.now())).length;
-  const C=2*Math.PI*42;
-  v.innerHTML=`
-  <div class="hero glass">
-    <div class="row between"><div style="min-width:0"><div class="sub" style="color:rgba(255,255,255,.8)">${fmtDate(Date.now())}</div>
-      <div class="hero-name">Hai, ${esc(String(S.profile.name||'').split(' ')[0])} 👋</div>
-      <div class="sub" style="color:rgba(255,255,255,.85)">${todayVisits} kunjungan hari ini${SET.companyName?' · '+esc(SET.companyName):''}</div></div>
-      <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" class="rbg"/><circle cx="50" cy="50" r="42" class="rfg" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-pct/100)}"/></svg><div><b>${done}/${sched.length}</b><span>rute</span></div></div></div>
-    <button class="btn block hero-btn" id="nearestBtn">${IC.cam} Check-in Pelanggan Terdekat</button>
-  </div>
+  v.innerHTML=`<h1>Pelanggan</h1><div class="sub" style="margin-bottom:12px">${list.length} pelanggan · jadwal hari ${day}: ${sched.length}</div>
   <div class="glass card gps" id="gpscard"></div>
   <div class="glass search">${IC.search}<input id="q" placeholder="Cari pelanggan…" value="${esc(S.q)}"></div>
   <div class="chips">${[['today','Rute '+day],['near','Terdekat'],['all','Semua'],['noloc','Tanpa lokasi']].map(([k,l])=>`<button class="chip ${S.filter===k?'on':''}" data-f="${k}">${l}</button>`).join('')}</div>
@@ -202,16 +192,59 @@ function renderRoute(v){
   $('#q').oninput=e=>{ S.q=e.target.value; drawList(); };
   v.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{ S.filter=b.dataset.f; v.querySelectorAll('[data-f]').forEach(x=>x.classList.toggle('on',x===b)); drawList(); });
   drawList();
-  $('#nearestBtn').onclick=()=>{
-    if(!S.pos) return toast('Menunggu lokasi GPS…');
-    const near=list.filter(hasLoc).map(c=>[c,distTo(c)]).sort((a,b)=>a[1]-b[1])[0];
-    if(!near) return toast('Belum ada pelanggan dengan koordinat'); openCustomer(near[0].id);
+}
+const isOpenV = x => x.status==='in';
+function openVisitNow(){ return S.visits.filter(isOpenV).sort((a,b)=>b.time-a.time)[0]; }
+function custOf(x){ return S.customers.find(c=>c.id===x.customerId) || {id:x.customerId,nama:x.customerName,alamat:x.customerAddress||''}; }
+const hm = t => fmtTime(t).slice(0,5);
+function stBadge(x){ return isOpenV(x)? '<span class="stb in">Check-In</span>' : x.status==='out'? '<span class="stb out">Check-Out</span>' : '<span class="stb out">Selesai</span>'; }
+function vrowHTML(x,showSales){
+  return `<button class="vrow ${isOpenV(x)?'open':''}" data-vid="${esc(x.id)}"><span class="vtime">${hm(x.time)}</span>
+    <div class="meta"><div class="name">${esc(x.customerName)}</div><div class="vsub">${stBadge(x)}${x.outTime?`<span>${hm(x.time)} – ${hm(x.outTime)} · ${Math.max(1,Math.round((x.outTime-x.time)/60000))} mnt</span>`:''}${showSales?`<span>👤 ${esc(x.salesName)}</span>`:''}</div></div>
+    <span class="vmore">${IC.more||'⋮'}</span></button>`;
+}
+function renderSalesVisit(v){
+  const now=Date.now(); const today=S.visits.filter(x=>sameDay(x.time,now)).sort((a,b)=>a.time-b.time);
+  const bengkel=new Set(today.map(x=>x.customerId)).size;
+  const d0=new Date(); d0.setDate(1); d0.setHours(0,0,0,0);
+  const bulan=new Set(S.visits.filter(x=>x.time>=d0.getTime()).map(x=>x.customerId)).size;
+  const open=today.filter(isOpenV).length;
+  v.innerHTML=`
+  <div class="hero glass vhero">
+    <div style="min-width:0"><div class="sub" style="color:rgba(255,255,255,.8)">${fmtDate(now)}</div>
+      <div class="hero-name">Hai, ${esc(String(S.profile.name||'').split(' ')[0])} 👋</div>
+      <div class="sub" style="color:rgba(255,255,255,.85)">${SET.companyName?esc(SET.companyName)+' · ':''}${bulan} bengkel bulan ini</div></div>
+    <div class="bigstat"><b>${bengkel}</b><span>bengkel<br>dikunjungi</span></div>
+  </div>
+  <div class="row between" style="margin:18px 4px 8px"><h2 style="margin:0">Visit hari ini</h2><span class="sub">${today.length} visit${open?` · <b style="color:#bef264">${open} belum check-out</b>`:''}</span></div>
+  <div class="vlist glass">${today.length? today.map(x=>vrowHTML(x)).join('') : '<div class="empty">Belum ada visit hari ini.<br>Tekan <b>Tambah Visit</b> untuk check-in.</div>'}</div>
+  <div class="addbar"><button class="btn primary block addvisit" id="addVisit"><span class="plus">+</span> Tambah Visit</button></div>`;
+  v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
+  $('#addVisit').onclick=startNewVisit;
+}
+function startNewVisit(){
+  const o=openVisitNow();
+  if(o){ if(confirmBox(`Anda masih check-in di ${o.customerName}.\nCheck-out dulu sekarang?`)) CI.open(custOf(o),'out',o); return; }
+  pickCustomer();
+}
+function pickCustomer(){
+  const day=todayName(); const list=myCustomers(); let q='';
+  const b=openSheet(`<div class="row between"><b style="font-size:19px">Pilih Pelanggan</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+    <div class="glass search" style="margin-top:12px">${IC.search}<input id="pq" placeholder="Cari nama / alamat / kode…"></div>
+    <div class="sub" style="margin:2px 4px 8px">Urut: jadwal hari ${day}, lalu yang terdekat</div><div id="plist"></div>`);
+  $('#shClose',b).onclick=closeSheet;
+  const draw=()=>{ const t=q.toLowerCase().trim();
+    const l=list.filter(c=>!t||`${c.nama} ${c.alamat} ${c.kode} ${c.telp}`.toLowerCase().includes(t))
+      .sort((a,c)=>(scheduledOn(c,day)-scheduledOn(a,day))||((distTo(a)??1e12)-(distTo(c)??1e12))||a.nama.localeCompare(c.nama)).slice(0,80);
+    $('#plist',b).innerHTML=l.length? l.map(c=>itemHTML(c)).join('') : '<div class="sub" style="text-align:center;padding:20px">Tidak ditemukan</div>';
+    $('#plist',b).querySelectorAll('[data-cid]').forEach(x=>x.onclick=()=>{ const c=S.customers.find(y=>y.id===x.dataset.cid); closeSheet(); setTimeout(()=>CI.open(c,'in'),60); });
   };
+  $('#pq',b).oninput=e=>{ q=e.target.value; draw(); }; draw();
 }
 function renderSalesMap(v){ renderMapCommon(v, myCustomers(), S.visits.filter(x=>sameDay(x.time,Date.now())), false); }
 function visitItemHTML(v,showSales){
   return `<button class="glass item" data-vid="${esc(v.id)}"><img class="thumb" src="${v.thumb||'icon-192.png'}" alt="">
-   <div class="meta"><div class="name">${esc(v.customerName)}</div><div class="addr">${showSales?'👤 '+esc(v.salesName)+' · ':''}${fmtDate(v.time)} · ${fmtTime(v.time).slice(0,5)}</div><span class="tag">${esc(v.hasil||'-')}</span>${v._pending?'<span class="tag" style="color:#fde68a">⏳ menunggu sinyal</span>':''}</div>
+   <div class="meta"><div class="name">${esc(v.customerName)}</div><div class="addr">${showSales?'👤 '+esc(v.salesName)+' · ':''}${fmtDate(v.time)} · ${fmtTime(v.time).slice(0,5)}</div>${stBadge(v)} ${v.hasil?`<span class="tag">${esc(v.hasil)}</span>`:''}${v._pending?'<span class="tag" style="color:#fde68a">⏳ menunggu sinyal</span>':''}</div>
    <span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'?'}</span></button>`;
 }
 function periodFilter(list){
@@ -238,7 +271,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.0 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.2 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -452,6 +485,7 @@ function openCustomer(id){
   const c=S.customers.find(x=>x.id===id); if(!c) return;
   const vs=S.visits.filter(v=>v.customerId===id).sort((a,b)=>b.time-a.time);
   const sup=S.role==='supervisor'; const d=distTo(c);
+  const openHere=!sup && vs.find(isOpenV);
   const b=openSheet(`
    <div class="row" style="gap:14px"><div class="avatar" style="width:56px;height:56px;font-size:19px">${esc(initials(c.nama))}</div>
     <div style="flex:1;min-width:0"><div style="font-size:20px;font-weight:800">${esc(c.nama)}</div><div class="sub">${hasLoc(c)?'Jarak dari Anda: <b data-dist="'+esc(c.id)+'">'+fmtDist(d)+'</b>':'Belum ada koordinat lokasi'}</div></div>
@@ -460,7 +494,7 @@ function openCustomer(id){
    <div class="kv"><span>Alamat</span><span>${esc(c.alamat||'—')}${c.kota?', '+esc(c.kota):''}</span><span>Telepon</span><span>${esc(c.telp||'—')}</span><span>Jadwal</span><span>${esc(c.hari||'—')}</span>
     <span>Kode</span><span>${esc(c.kode||'—')} · ID ${esc(c.id)}</span>${hasLoc(c)?`<span>Koordinat</span><span>${(+c.lat).toFixed(6)}, ${(+c.lng).toFixed(6)}</span>`:''}</div>
    ${sup?`<div class="kv" style="margin-top:0"><span>Sales</span><span>${esc((S.team.find(t=>t.uid===c.salesId)||{}).name||'Belum dibagi')}</span></div><button class="btn primary block" id="cEdit">✏️ Edit Pelanggan & Titik Koordinat</button>`
-   :`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-in Kunjungan (Foto Geotag)</button>`}
+   :(openHere?`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-out (Foto Geotag)</button>`:`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-in (Foto Geotag)</button>`)}
    <div class="btns" style="margin-top:10px">
     ${hasLoc(c)?`<button class="btn ghost" id="shNav">${IC.nav} Navigasi</button>`:''}
     ${c.telp?`<button class="btn ghost" id="shTel">${IC.phone} Telepon</button><button class="btn ghost" id="shWa">${IC.wa} WhatsApp</button>`:''}
@@ -469,7 +503,10 @@ function openCustomer(id){
    <h2 style="margin-left:0">Riwayat kunjungan (${vs.length})</h2>
    ${vs.length? vs.slice(0,10).map(x=>visitItemHTML(x,sup)).join('') : '<div class="sub">Belum ada kunjungan.</div>'}`);
   $('#shClose',b).onclick=closeSheet;
-  if($('#shCheckin',b)) $('#shCheckin',b).onclick=()=>{ closeSheet(); CI.open(c); };
+  if($('#shCheckin',b)) $('#shCheckin',b).onclick=()=>{ closeSheet();
+    if(openHere) return CI.open(c,'out',openHere);
+    const o=openVisitNow(); if(o){ if(confirmBox(`Anda masih check-in di ${o.customerName}.\nCheck-out dulu sekarang?`)) CI.open(custOf(o),'out',o); return; }
+    CI.open(c,'in'); };
   if($('#cEdit',b)) $('#cEdit',b).onclick=()=>{ closeSheet(); setTimeout(()=>customerForm(c),50); };
   if($('#shNav',b)) $('#shNav',b).onclick=()=>openExternal(`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}`);
   if($('#shTel',b)) $('#shTel',b).onclick=()=>openExternal('tel:'+c.telp);
@@ -551,32 +588,43 @@ function customerForm(c){
 function b64ToBlob(b64){ const bin=atob(b64); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return new Blob([a],{type:'image/jpeg'}); }
 async function openVisit(id){
   const v=S.visits.find(x=>x.id===id); if(!v) return;
-  const sup=S.role==='supervisor';
-  const b=openSheet(`<div class="row between"><div><b style="font-size:18px">${esc(v.customerName)}</b><div class="sub">👤 ${esc(v.salesName)}</div></div><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
-   <div id="phWrap" style="margin:12px 0"><img class="preview" src="${v.thumb||''}" style="filter:blur(2px)"><div class="sub" style="text-align:center;margin-top:6px"><span class="spinner"></span> Memuat foto…</div></div>
-   <div class="kv"><span>Waktu</span><span>${fmtDate(v.time)}, ${fmtTime(v.time)}</span>
-    <span>Koordinat</span><span>${(+v.lat).toFixed(6)}, ${(+v.lng).toFixed(6)} (±${Math.round(v.acc)} m)</span>
-    <span>Alamat GPS</span><span>${esc(v.address||'-')}</span>
-    <span>Jarak</span><span><span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'Tanpa lokasi pelanggan'} · ${v.inRadius?'Dalam radius':'Di luar radius'}</span> <span class="sub">(maks ${v.radius||'-'} m)</span></span>
-    <span>Hasil</span><span>${esc(v.hasil||'-')}${v.nominal?' · Rp '+Number(v.nominal).toLocaleString('id-ID'):''}</span>
-    <span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
-   <div class="btns"><button class="btn primary" id="dlp" disabled>${IC.dl} Simpan Foto</button><button class="btn ghost" id="maps">${IC.pin} Buka di Maps</button>${sup?'<button class="btn danger" id="delv">Hapus</button>':''}</div>`);
+  const sup=S.role==='supervisor'; const mineOpen=!sup && isOpenV(v);
+  const loc=(lat,lng,acc,addr,dist,inR,rad)=>`<span>Koordinat</span><span>${(+lat).toFixed(6)}, ${(+lng).toFixed(6)} (±${Math.round(acc)} m)</span>
+    <span>Alamat GPS</span><span>${esc(addr||'-')}</span>
+    <span>Jarak</span><span><span class="badge ${inR?'ok':'bad'}">${dist!=null?fmtDist(dist):'Tanpa lokasi pelanggan'} · ${inR?'Dalam radius':'Di luar radius'}</span> <span class="sub">(maks ${rad||'-'} m)</span></span>`;
+  const ph=(k,thumb)=>`<div id="ph_${k}" class="phwrap"><img class="preview" src="${thumb||''}" style="filter:blur(2px)"><div class="sub" style="text-align:center;margin-top:6px"><span class="spinner"></span> Memuat foto…</div></div>`;
+  const b=openSheet(`<div class="row between"><div><b style="font-size:18px">${esc(v.customerName)}</b><div class="sub">👤 ${esc(v.salesName)} · ${fmtDate(v.time)}</div></div><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
+   <div style="margin:10px 0">${stBadge(v)}</div>
+   ${mineOpen?`<button class="btn primary block" id="doOut" style="padding:16px;margin-bottom:6px">${IC.cam} Check-out Sekarang (Foto Geotag)</button>`:''}
+   <h2 style="margin-left:0">Check-in · ${hm(v.time)}</h2>${ph('in',v.thumb)}
+   <div class="kv">${loc(v.lat,v.lng,v.acc,v.address,v.distance,v.inRadius,v.radius)}</div>
+   <div class="btns"><button class="btn ghost" id="dl_in" disabled>${IC.dl} Simpan Foto</button><button class="btn ghost" id="maps">${IC.pin} Buka di Maps</button></div>
+   ${v.status==='out'?`<h2 style="margin-left:0">Check-out · ${hm(v.outTime)} <span class="sub" style="font-size:13px">(${Math.max(1,Math.round((v.outTime-v.time)/60000))} menit)</span></h2>${ph('out',v.outThumb)}
+   <div class="kv">${loc(v.outLat,v.outLng,v.outAcc,v.outAddress,v.outDistance,v.outInRadius,v.radius)}</div>
+   <div class="btns"><button class="btn ghost" id="dl_out" disabled>${IC.dl} Simpan Foto</button></div>`:''}
+   <div class="kv"><span>Hasil</span><span>${esc(v.hasil||'-')}${v.nominal?' · Rp '+Number(v.nominal).toLocaleString('id-ID'):''}</span><span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
+   ${sup?'<div class="btns"><button class="btn danger" id="delv">Hapus Kunjungan</button></div>':''}`);
   $('#shClose',b).onclick=closeSheet;
   $('#maps',b).onclick=()=>openExternal(`https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}`);
-  if($('#delv',b)) $('#delv',b).onclick=async()=>{ if(!confirmBox('Hapus kunjungan ini beserta fotonya?')) return; const bt=db.batch(); bt.delete(db.doc('visits/'+id)); bt.delete(db.doc('photos/'+id)); await bt.commit(); closeSheet(); toast('Kunjungan dihapus'); };
-  try{
-    const p=await db.doc('photos/'+id).get();
-    if(!p.exists) throw new Error('none');
-    const blob=b64ToBlob(p.data().data); const url=URL.createObjectURL(blob);
-    if($('#phWrap',b)) $('#phWrap',b).innerHTML=`<img class="preview" src="${url}">`;
-    const dl=$('#dlp',b); if(dl){ dl.disabled=false; dl.onclick=()=>saveBlob(blob,photoName(v)); }
-  }catch(e){ if($('#phWrap',b)) $('#phWrap',b).innerHTML=`<img class="preview" src="${v.thumb||''}"><div class="sub" style="text-align:center;margin-top:6px">${navigator.onLine?'Foto belum ter-upload':'Offline: hanya pratinjau'}</div>`; }
+  if($('#doOut',b)) $('#doOut',b).onclick=()=>{ closeSheet(); setTimeout(()=>CI.open(custOf(v),'out',v),60); };
+  if($('#delv',b)) $('#delv',b).onclick=async()=>{ if(!confirmBox('Hapus kunjungan ini beserta fotonya?')) return; const bt=db.batch(); bt.delete(db.doc('visits/'+id)); bt.delete(db.doc('photos/'+id)); if(v.status==='out') bt.delete(db.doc('photos/'+id+'_out')); await bt.commit(); closeSheet(); toast('Kunjungan dihapus'); };
+  const load=async(k,pid,thumb,time)=>{
+    try{
+      const p=await db.doc('photos/'+pid).get(); if(!p.exists) throw new Error('none');
+      const blob=b64ToBlob(p.data().data); const url=URL.createObjectURL(blob);
+      if($('#ph_'+k,b)) $('#ph_'+k,b).innerHTML=`<img class="preview" src="${url}">`;
+      const dl=$('#dl_'+k,b); if(dl){ dl.disabled=false; dl.onclick=()=>saveBlob(blob,photoName({...v,time})); }
+    }catch(e){ if($('#ph_'+k,b)) $('#ph_'+k,b).innerHTML=`<img class="preview" src="${thumb||''}"><div class="sub" style="text-align:center;margin-top:6px">${navigator.onLine?'Foto belum ter-upload':'Offline: hanya pratinjau'}</div>`; }
+  };
+  load('in',id,v.thumb,v.time); if(v.status==='out') load('out',id+'_out',v.outThumb,v.outTime);
 }
 function exportVisits(list){
   if(!list.length) return toast('Tidak ada data untuk diekspor');
   const rows=list.map(v=>({ 'Tanggal':fmtDate(v.time), 'Jam':fmtTime(v.time), 'Sales':v.salesName||'', 'ID Customer':v.customerId, 'Nama Customer':v.customerName,
     'Alamat Customer':v.customerAddress||'', 'Latitude Check-in':+(+v.lat).toFixed(6), 'Longitude Check-in':+(+v.lng).toFixed(6), 'Akurasi GPS (m)':Math.round(v.acc),
     'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Radius (m)':v.radius||'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
+    'Status':v.status==='in'?'Belum check-out':'Selesai', 'Jam Check-out':v.outTime?fmtTime(v.outTime):'', 'Durasi (menit)':v.outTime?Math.round((v.outTime-v.time)/60000):'',
+    'Jarak Check-out (m)':v.outDistance!=null?Math.round(v.outDistance):'', 'Alamat GPS Check-out':v.outAddress||'',
     'Hasil':v.hasil||'', 'Nominal Order':v.nominal?+v.nominal:'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
   const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');
@@ -587,7 +635,8 @@ function exportVisits(list){
 const CI = {
   active:false, c:null, stream:null, facing:'environment', blob:null, fix:null, addr:'', step:'locate',
   el(){ return $('#checkin'); },
-  open(c){ CI.active=true; CI.c=c; CI.blob=null; CI.fix=null; CI.addr=''; CI.time=null; CI.step='locate'; CI.facing='environment'; CI.el().classList.remove('hidden'); CI.renderLocate(); if(!S.pos) startGPS(); },
+  mode:'in', visit:null,
+  open(c,mode,visit){ CI.mode=mode||'in'; CI.visit=visit||null; CI.active=true; CI.c=c; CI.blob=null; CI.fix=null; CI.addr=''; CI.time=null; CI.step='locate'; CI.facing='environment'; CI.el().classList.remove('hidden'); CI.renderLocate(); if(!S.pos) startGPS(); },
   close(){ CI.stopCam(); CI.active=false; CI.el().classList.add('hidden'); CI.el().innerHTML=''; render(); },
   bar(t){ return `<div class="bar"><button class="iconbtn glass" id="ciX">${IC.back}</button><b>${esc(t)}</b><span style="width:42px"></span></div>`; },
   status(){
@@ -603,13 +652,13 @@ const CI = {
   },
   renderLocate(){
     const st=CI.status();
-    CI.el().innerHTML=CI.bar('Check-in Kunjungan')+`<div class="pane">
+    CI.el().innerHTML=CI.bar(CI.mode==='out'?'Check-out Kunjungan':'Check-in Kunjungan')+`<div class="pane">
       <div style="text-align:center"><div style="font-size:22px;font-weight:800">${esc(CI.c.nama)}</div><div class="sub">${esc(CI.c.alamat||'')}</div></div>
       <div class="radar"><div class="core">${IC.pin}</div></div>
       <div class="dist" id="ciDist">${st.d!=null?fmtDist(st.d):(S.pos?'—':'<span class="spinner"></span>')}</div>
       <div style="text-align:center;margin:6px 0 18px"><span class="badge ${st.cls}" id="ciBadge">${st.d==null?(S.pos?'Tanpa lokasi pelanggan':'Mencari GPS'):(st.cls==='ok'?'Dalam radius':'Di luar radius')}</span></div>
       <div class="glass card"><div id="ciMsg" style="font-size:14px">${esc(st.msg)}</div><div class="sub" id="ciAcc" style="font-size:12.5px;margin-top:6px">${S.pos?`Akurasi GPS ±${Math.round(S.pos.acc)} m · ${S.pos.lat.toFixed(6)}, ${S.pos.lng.toFixed(6)}`:''}</div></div>
-      <button class="btn primary block" id="ciGo" style="padding:17px" ${st.ready?'':'disabled'}>${IC.cam} Ambil Foto Geotag</button>
+      <button class="btn primary block" id="ciGo" style="padding:17px" ${st.ready?'':'disabled'}>${IC.cam} Foto ${CI.mode==='out'?'Check-out':'Check-in'}</button>
       <div class="sub" style="text-align:center;margin-top:10px;font-size:12.5px">Aturan: radius ${SET.radius} m${SET.strict?' (wajib)':''} · akurasi ≤ ±${SET.maxAccuracy} m</div></div>`;
     $('#ciX').onclick=CI.close; $('#ciGo').onclick=CI.startCam;
   },
@@ -622,14 +671,14 @@ const CI = {
   async startCam(){
     CI.step='camera'; CI.fix={...S.pos}; CI.addrP=reverseGeocode(CI.fix.lat,CI.fix.lng).then(a=>CI.addr=a);
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return CI.fileFallback();
-    CI.el().innerHTML=CI.bar('Foto Kunjungan')+`<div class="cam"><video id="ciVid" autoplay playsinline muted></video><div class="live glass" id="ciLive"></div><button class="shoot" id="ciShoot" aria-label="Ambil foto"></button>
+    CI.el().innerHTML=CI.bar(CI.mode==='out'?'Foto Check-out':'Foto Check-in')+`<div class="cam"><video id="ciVid" autoplay playsinline muted></video><div class="live glass" id="ciLive"></div><button class="shoot" id="ciShoot" aria-label="Ambil foto"></button>
       ${SET.allowFront?`<button class="iconbtn glass flip" id="ciFlip">${IC.flip}</button>`:''}</div>`;
     $('#ciX').onclick=()=>{ CI.stopCam(); CI.step='locate'; CI.renderLocate(); };
     if($('#ciFlip')) $('#ciFlip').onclick=()=>{ CI.facing=CI.facing==='environment'?'user':'environment'; CI.openStream(); };
     $('#ciShoot').onclick=CI.capture; CI.liveTimer=setInterval(CI.drawLive,1000); CI.drawLive(); await CI.openStream();
   },
   drawLive(){ const el=$('#ciLive'); if(!el) return; const p=S.pos||CI.fix; const n=new Date();
-    el.innerHTML=`<b>${esc(CI.c.nama)}</b><br>${esc(CI.addr||'Mengambil alamat…')}<br>${p.lat.toFixed(6)}, ${p.lng.toFixed(6)} · ±${Math.round(p.acc)} m<br>${fmtDate(n)} · ${fmtTime(n)}`; },
+    el.innerHTML=`<b>${CI.mode==='out'?'CHECK-OUT':'CHECK-IN'} · ${esc(CI.c.nama)}</b><br>${esc(CI.addr||'Mengambil alamat…')}<br>${p.lat.toFixed(6)}, ${p.lng.toFixed(6)} · ±${Math.round(p.acc)} m<br>${fmtDate(n)} · ${fmtTime(n)}`; },
   async openStream(){ CI.stopStream();
     try{ CI.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:CI.facing},width:{ideal:1920},height:{ideal:1080}},audio:false}); const v=$('#ciVid'); v.srcObject=CI.stream; await v.play().catch(()=>{}); }
     catch(e){ toast('Kamera tidak bisa dibuka: '+(e.name==='NotAllowedError'?'izin kamera ditolak':e.message)); CI.fileFallback(); } },
@@ -651,37 +700,50 @@ const CI = {
     if(/offline|tidak ditemukan|belum tersedia/i.test(CI.addr) && CI.c.alamat) CI.addr=CI.c.alamat+' (alamat pelanggan)';
     const d=hasLoc(CI.c)? haversine(CI.fix.lat,CI.fix.lng,CI.c.lat,CI.c.lng) : null;
     CI.meta={distance:d, inRadius:d!=null&&d<=SET.radius};
-    CI.blob=await stampPhoto(src,w,h,mirror,{cust:CI.c,fix:CI.fix,addr:CI.addr,time:CI.time,dist:d,inRadius:CI.meta.inRadius,sales:S.profile.name+(SET.companyName?' · '+SET.companyName:''),watermark:SET.watermark});
+    CI.blob=await stampPhoto(src,w,h,mirror,{cust:CI.c,fix:CI.fix,addr:CI.addr,time:CI.time,dist:d,inRadius:CI.meta.inRadius,sales:S.profile.name+(SET.companyName?' · '+SET.companyName:''),watermark:SET.watermark,label:CI.mode==='out'?'CHECK-OUT':'CHECK-IN'});
     CI.renderReview();
   },
   renderReview(){
-    const url=URL.createObjectURL(CI.blob);
-    CI.el().innerHTML=CI.bar('Simpan Kunjungan')+`<div class="pane"><img class="preview" src="${url}">
+    const url=URL.createObjectURL(CI.blob); const out=CI.mode==='out';
+    CI.el().innerHTML=CI.bar(out?'Simpan Check-out':'Simpan Check-in')+`<div class="pane"><img class="preview" src="${url}">
       <div class="row" style="margin:12px 0"><span class="badge ${CI.meta.inRadius?'ok':'bad'}">${CI.meta.distance!=null?fmtDist(CI.meta.distance)+' dari pelanggan':'Pelanggan tanpa koordinat'}</span><span class="badge">±${Math.round(CI.fix.acc)} m</span></div>
-      <div class="field"><label>Hasil kunjungan</label><div class="chips" style="flex-wrap:wrap;padding-top:0">${HASIL.map((h,i)=>`<button class="chip ${i===0?'on':''}" data-hs="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>
+      ${out?`<div class="field"><label>Hasil kunjungan</label><div class="chips" style="flex-wrap:wrap;padding-top:0">${HASIL.map((h,i)=>`<button class="chip ${i===0?'on':''}" data-hs="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>
       <div class="field"><label>Nominal order (opsional)</label><input class="input" id="ciNom" inputmode="numeric" placeholder="Rp"></div>
-      <div class="field"><label>Catatan${SET.requireNote?' (wajib)':''}</label><textarea class="input" id="ciNote" placeholder="Catatan kunjungan…"></textarea></div>
-      <div class="btns" style="margin-top:14px"><button class="btn ghost" id="ciRetake">${IC.cam} Foto Ulang</button><button class="btn primary" id="ciSave">${IC.check} Simpan</button></div></div>`;
+      <div class="field"><label>Catatan${SET.requireNote?' (wajib)':''}</label><textarea class="input" id="ciNote" placeholder="Catatan kunjungan…"></textarea></div>`
+      :`<div class="glass card sub" style="font-size:13.5px">Setelah selesai kunjungan, buka visit ini lagi lalu tekan <b>Check-out</b> (wajib foto juga).</div>`}
+      <div class="btns" style="margin-top:14px"><button class="btn ghost" id="ciRetake">${IC.cam} Foto Ulang</button><button class="btn primary" id="ciSave">${IC.check} ${out?'Check-out':'Check-in'}</button></div></div>`;
     let hasil=HASIL[0];
     CI.el().querySelectorAll('[data-hs]').forEach(b=>b.onclick=()=>{ hasil=b.dataset.hs; CI.el().querySelectorAll('[data-hs]').forEach(x=>x.classList.toggle('on',x===b)); });
-    $('#ciNom').oninput=e=>{ const n=e.target.value.replace(/\D/g,''); e.target.value=n?Number(n).toLocaleString('id-ID'):''; };
+    if($('#ciNom')) $('#ciNom').oninput=e=>{ const n=e.target.value.replace(/\D/g,''); e.target.value=n?Number(n).toLocaleString('id-ID'):''; };
     $('#ciX').onclick=CI.close; $('#ciRetake').onclick=()=>{ CI.time=null; CI.startCam(); };
     $('#ciSave').onclick=async()=>{
-      const note=$('#ciNote').value.trim(); if(SET.requireNote && !note) return toast('Catatan wajib diisi');
+      const note=out? $('#ciNote').value.trim() : '';
+      if(out && SET.requireNote && !note) return toast('Catatan wajib diisi');
       $('#ciSave').disabled=true; $('#ciSave').innerHTML='<span class="spinner"></span>';
       try{
         const c=CI.c; const thumb=await makeThumb(CI.blob); const photo=await photoB64(CI.blob);
-        const ref=db.collection('visits').doc();
-        const visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time,
-          lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius,
-          hasil, nominal:$('#ciNom').value.replace(/\D/g,''), catatan:note, thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
-        const b=db.batch(); b.set(ref,visit); b.set(db.doc('photos/'+ref.id),{salesId:S.user.uid, data:photo});
-        if(!hasLoc(c) && !CI.fix.approx) b.update(db.doc('customers/'+c.id),{lat:CI.fix.lat,lng:CI.fix.lng,locUpdated:Date.now(),locBy:S.user.uid});
+        const b=db.batch(); let visit;
+        if(out){
+          const id=CI.visit.id;
+          const upd={ status:'out', outTime:CI.time, outLat:CI.fix.lat, outLng:CI.fix.lng, outAcc:CI.fix.acc, outAddress:CI.addr, outDistance:CI.meta.distance, outInRadius:CI.meta.inRadius,
+            outThumb:thumb, hasil, nominal:$('#ciNom').value.replace(/\D/g,''), catatan:note };
+          b.update(db.doc('visits/'+id),upd); b.set(db.doc('photos/'+id+'_out'),{salesId:S.user.uid, data:photo});
+          visit={...CI.visit,...upd,time:CI.time};
+        } else {
+          const ref=db.collection('visits').doc();
+          visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time, status:'in',
+            lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius,
+            hasil:'', nominal:'', catatan:'', thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
+          b.set(ref,visit); b.set(db.doc('photos/'+ref.id),{salesId:S.user.uid, data:photo});
+          if(!hasLoc(c) && !CI.fix.approx) b.update(db.doc('customers/'+c.id),{lat:CI.fix.lat,lng:CI.fix.lng,locUpdated:Date.now(),locBy:S.user.uid});
+        }
         const commit=b.commit();   // offline: tersimpan di antrian & terkirim otomatis saat ada sinyal
         await Promise.race([commit,new Promise(r=>setTimeout(r,2500))]);
-        if(window.AndroidBridge && SET.autoGallery) saveBlob(CI.blob,photoName({...visit}),true);
-        toast(navigator.onLine?'✅ Kunjungan tersimpan & terkirim ke supervisor':'✅ Tersimpan. Akan terkirim otomatis saat ada sinyal',3500); CI.close();
-      }catch(e){ toast('Gagal menyimpan: '+authErr(e),5000); $('#ciSave').disabled=false; $('#ciSave').textContent='Simpan'; }
+        if(window.AndroidBridge && SET.autoGallery) saveBlob(CI.blob,(out?'OUT_':'IN_')+photoName(visit),true);
+        toast((out?'✅ Check-out ':'✅ Check-in ')+(navigator.onLine?'tersimpan & terkirim ke supervisor':'tersimpan. Akan terkirim otomatis saat ada sinyal'),3500);
+        if(S.role==='sales') S.tab='visit';
+        CI.close(); if(S.role==='sales') go('visit');
+      }catch(e){ toast('Gagal menyimpan: '+authErr(e),5000); $('#ciSave').disabled=false; $('#ciSave').textContent=out?'Check-out':'Check-in'; }
     };
   },
 };

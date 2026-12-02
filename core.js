@@ -187,7 +187,7 @@ async function stampPhoto(src,w,h,mirror,info){
   // teks
   let ty=by+pad_+titleH*.8; const tx=bx+pad_*1.5;
   x.fillStyle='#fff'; x.font=`800 ${Math.round(22*u)}px ${font}`; x.shadowColor='rgba(0,0,0,.5)'; x.shadowBlur=4*u;
-  x.fillText(String(info.cust.nama).slice(0,48),tx,ty); ty+=titleH*.35+lineH*.9;
+  x.fillText((info.label?info.label+' · ':'')+String(info.cust.nama).slice(0,48),tx,ty); ty+=titleH*.35+lineH*.9;
   for(const [k,l] of lines){
     if(k==='s'){ x.font=`700 ${Math.round(15.5*u)}px ${font}`; x.fillStyle= info.dist==null?'#fde68a': info.inRadius?'#6ee7b7':'#fda4af'; }
     else { x.font=`${k==='addr'?600:500} ${Math.round(15.5*u)}px ${font}`; x.fillStyle= k==='addr'?'#fff':'rgba(255,255,255,.88)'; }
