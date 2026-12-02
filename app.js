@@ -288,7 +288,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.3 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.4 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -299,8 +299,8 @@ function salesList(){ return S.team.filter(t=>t.role==='sales'); }
 function renderDash(v){
   const today=S.visits.filter(x=>sameDay(x.time,Date.now()));
   const sales=salesList(); const activeIds=new Set(today.map(x=>x.salesId));
-  const inR=today.filter(x=>x.inRadius).length; const orders=today.filter(x=>x.hasil==='Order');
-  const nominal=orders.reduce((s,x)=>s+(+x.nominal||0),0);
+  const inR=today.filter(x=>x.inRadius).length; const doneT=today.filter(x=>x.outTime);
+  const avgT=doneT.length? Math.round(doneT.reduce((a,x)=>a+durMin(x),0)/doneT.length) : null;
   const day=todayName(); const sched=S.customers.filter(c=>scheduledOn(c,day));
   const per=sales.map(s=>{ const vs=today.filter(x=>x.salesId===s.uid); const last=vs.sort((a,b)=>b.time-a.time)[0];
     const mySched=sched.filter(c=>c.salesId===s.uid).length; const dn=vs.filter(x=>x.outTime);
@@ -310,7 +310,7 @@ function renderDash(v){
     <div class="glass stat"><b>${today.length}</b><span>Kunjungan hari ini</span></div>
     <div class="glass stat"><b>${activeIds.size}<small>/${sales.length}</small></b><span>Sales aktif</span></div>
     <div class="glass stat"><b>${today.length?Math.round(inR/today.length*100):0}%</b><span>Dalam radius</span></div>
-    <div class="glass stat"><b>${orders.length}</b><span>Order${nominal?' · Rp '+nominal.toLocaleString('id-ID'):''}</span></div>
+    <div class="glass stat"><b>${fmtDur(avgT)}</b><span>Rata-rata durasi</span></div>
   </div>
   <div class="home-grid"><div>
     <div class="row between"><h2>Performa sales hari ini</h2><button class="chip" onclick="S.vmode='dur';go('visits')">⏱ Durasi per bengkel</button></div>
@@ -644,8 +644,8 @@ async function openVisit(id){
    ${v.status==='out'?`<h2 style="margin-left:0">Check-out · ${hm(v.outTime)} <span class="sub" style="font-size:13px">(${Math.max(1,Math.round((v.outTime-v.time)/60000))} menit)</span></h2>${ph('out',v.outThumb)}
    <div class="kv">${loc(v.outLat,v.outLng,v.outAcc,v.outAddress,v.outDistance,v.outInRadius,v.radius)}</div>
    <div class="btns"><button class="btn ghost" id="dl_out" disabled>${IC.dl} Simpan Foto</button></div>`:''}
-   <div class="kv"><span>Hasil</span><span>${esc(v.hasil||'-')}${v.nominal?' · Rp '+Number(v.nominal).toLocaleString('id-ID'):''}</span><span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
-   ${sup?'<div class="btns"><button class="btn danger" id="delv">Hapus Kunjungan</button></div>':''}`);
+   <div class="kv"><span>Hasil</span><span>${esc(v.hasil||'-')}</span><span>Catatan</span><span>${esc(v.catatan||'-')}</span></div>
+   ${(sup||v.salesId===S.user.uid)?`<div class="btns"><button class="btn danger" id="delv">${!sup&&isOpenV(v)?'Hapus Check-in':'Hapus Kunjungan'}</button></div>`:''}`);
   $('#shClose',b).onclick=closeSheet;
   $('#maps',b).onclick=()=>openExternal(`https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}`);
   if($('#doOut',b)) $('#doOut',b).onclick=()=>{ closeSheet(); setTimeout(()=>CI.open(custOf(v),'out',v),60); };
@@ -667,7 +667,7 @@ function exportVisits(list){
     'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Radius (m)':v.radius||'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
     'Status':v.status==='in'?'Belum check-out':'Selesai', 'Jam Check-out':v.outTime?fmtTime(v.outTime):'', 'Durasi (menit)':v.outTime?Math.round((v.outTime-v.time)/60000):'',
     'Latitude Check-out':v.outLat!=null?+(+v.outLat).toFixed(6):'', 'Longitude Check-out':v.outLng!=null?+(+v.outLng).toFixed(6):'', 'Jarak Check-out (m)':v.outDistance!=null?Math.round(v.outDistance):'', 'Alamat GPS Check-out':v.outAddress||'',
-    'Hasil':v.hasil||'', 'Nominal Order':v.nominal?+v.nominal:'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
+    'Hasil':v.hasil||'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
   const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');
   const d=new Date(); saveBlob(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`Laporan_Kunjungan_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.xlsx`);
@@ -750,7 +750,6 @@ const CI = {
     CI.el().innerHTML=CI.bar(out?'Simpan Check-out':'Simpan Check-in')+`<div class="pane"><img class="preview" src="${url}">
       <div class="row" style="margin:12px 0"><span class="badge ${CI.meta.inRadius?'ok':'bad'}">${CI.meta.distance!=null?fmtDist(CI.meta.distance)+' dari pelanggan':'Pelanggan tanpa koordinat'}</span><span class="badge">±${Math.round(CI.fix.acc)} m</span></div>
       ${out?`<div class="field"><label>Hasil kunjungan</label><div class="chips" style="flex-wrap:wrap;padding-top:0">${HASIL.map((h,i)=>`<button class="chip ${i===0?'on':''}" data-hs="${esc(h)}">${esc(h)}</button>`).join('')}</div></div>
-      <div class="field"><label>Nominal order (opsional)</label><input class="input" id="ciNom" inputmode="numeric" placeholder="Rp"></div>
       <div class="field"><label>Catatan${SET.requireNote?' (wajib)':''}</label><textarea class="input" id="ciNote" placeholder="Catatan kunjungan…"></textarea></div>`
       :`<div class="glass card sub" style="font-size:13.5px">Setelah selesai kunjungan, buka visit ini lagi lalu tekan <b>Check-out</b> (wajib foto juga).</div>`}
       <div class="btns" style="margin-top:14px"><button class="btn ghost" id="ciRetake">${IC.cam} Foto Ulang</button><button class="btn primary" id="ciSave">${IC.check} ${out?'Check-out':'Check-in'}</button></div></div>`;
@@ -768,14 +767,14 @@ const CI = {
         if(out){
           const id=CI.visit.id;
           const upd={ status:'out', outTime:CI.time, outLat:CI.fix.lat, outLng:CI.fix.lng, outAcc:CI.fix.acc, outAddress:CI.addr, outDistance:CI.meta.distance, outInRadius:CI.meta.inRadius,
-            outThumb:thumb, hasil, nominal:$('#ciNom').value.replace(/\D/g,''), catatan:note };
+            outThumb:thumb, hasil, catatan:note };
           b.update(db.doc('visits/'+id),upd); b.set(db.doc('photos/'+id+'_out'),{salesId:S.user.uid, data:photo});
           visit={...CI.visit,...upd,time:CI.time};
         } else {
           const ref=db.collection('visits').doc();
           visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time, status:'in',
             lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius,
-            hasil:'', nominal:'', catatan:'', thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
+            hasil:'', catatan:'', thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
           b.set(ref,visit); b.set(db.doc('photos/'+ref.id),{salesId:S.user.uid, data:photo});
           if(!hasLoc(c) && !CI.fix.approx) b.update(db.doc('customers/'+c.id),{lat:CI.fix.lat,lng:CI.fix.lng,locUpdated:Date.now(),locBy:S.user.uid});
         }
