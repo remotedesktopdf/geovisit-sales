@@ -639,7 +639,10 @@ const CI = {
     $('#ciFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const img=await loadImg(URL.createObjectURL(f)); CI.time=Date.now(); CI.process(img,img.naturalWidth,img.naturalHeight,false); }; },
   stopStream(){ if(CI.stream){ CI.stream.getTracks().forEach(t=>t.stop()); CI.stream=null; } },
   stopCam(){ CI.stopStream(); clearInterval(CI.liveTimer); },
-  capture(){ const v=$('#ciVid'); if(!v||!v.videoWidth) return toast('Kamera belum siap'); CI.fix=S.pos?{...S.pos}:CI.fix; CI.time=Date.now(); CI.process(v,v.videoWidth,v.videoHeight,CI.facing==='user'); },
+  capture(){ const v=$('#ciVid'); if(!v||!v.videoWidth) return toast('Kamera belum siap'); CI.fix=S.pos?{...S.pos}:CI.fix; CI.time=Date.now();
+    // ambil frame SEKARANG (sebelum kamera dimatikan), supaya foto tidak hitam
+    const fr=document.createElement('canvas'); fr.width=v.videoWidth; fr.height=v.videoHeight; fr.getContext('2d').drawImage(v,0,0,fr.width,fr.height);
+    CI.process(fr,fr.width,fr.height,CI.facing==='user'); },
   async process(src,w,h,mirror){
     CI.stopCam(); CI.step='review'; CI.time=CI.time||Date.now();
     CI.el().innerHTML=CI.bar('Memproses foto…')+`<div class="pane" style="text-align:center;padding-top:40vh"><span class="spinner"></span><div class="sub" style="margin-top:12px">Menambahkan geotag ke foto…</div></div>`;
