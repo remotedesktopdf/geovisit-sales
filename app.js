@@ -126,15 +126,26 @@ function startListeners(){
     subscribeSupVisits();
     unsub.push(db.collection('users').onSnapshot(q=>{ S.team=q.docs.map(d=>({uid:d.id,...d.data()})); softRender(); },()=>{}));
   } else {
-    unsub.push(db.collection('visits').where('salesId','==',S.user.uid).onSnapshot(q=>{ S.visits=q.docs.map(d=>({id:d.id,...d.data()})); softRender(); },e=>console.warn(e)));
+    salesBackfillYm();
+    unsub.push(db.collection('visits').where('salesId','==',S.user.uid).where('ym','in',[ymOf(Date.now()),ymOf(new Date().setDate(0))]).onSnapshot(q=>{ S.visits=q.docs.map(d=>({id:d.id,...d.data()})); softRender(); },e=>console.warn(e)));
   }
+}
+const ymOf = t => { const d=new Date(t); return d.getFullYear()+'-'+pad(d.getMonth()+1); };
+const ymDone=new Set();
+function backfillYm(docs){ // isi field bulan (ym) untuk kunjungan lama / dari aplikasi versi lama
+  const miss=docs.filter(x=>!x.ym && !ymDone.has(x.id)); if(!miss.length) return; miss.forEach(x=>ymDone.add(x.id));
+  for(let i=0;i<miss.length;i+=400){ const b=db.batch(); miss.slice(i,i+400).forEach(x=>b.update(db.doc('visits/'+x.id),{ym:ymOf(x.time)})); b.commit().catch(()=>{}); }
+}
+async function salesBackfillYm(){ // sekali per HP: kunjungan lama milik sales ini
+  try{ if(localStorage.getItem('gv_ym_'+S.user.uid)) return; }catch(e){}
+  try{ const q=await db.collection('visits').where('salesId','==',S.user.uid).get(); backfillYm(q.docs.map(d=>({id:d.id,...d.data()}))); try{ localStorage.setItem('gv_ym_'+S.user.uid,'1'); }catch(e){} }catch(e){}
 }
 let visitUnsub=null;
 function subscribeSupVisits(){
   if(visitUnsub){ visitUnsub(); }
   const days= S.hist==='today'?0: S.hist==='7'?7: S.hist==='30'?30: 3650;
   const d=new Date(); d.setHours(0,0,0,0); const since=d.getTime()-days*864e5;
-  visitUnsub=db.collection('visits').where('time','>=',since).orderBy('time','desc').onSnapshot(q=>{ S.visits=q.docs.map(x=>({id:x.id,...x.data()})); softRender(); },e=>console.warn(e));
+  visitUnsub=db.collection('visits').where('time','>=',since).orderBy('time','desc').onSnapshot(q=>{ S.visits=q.docs.map(x=>({id:x.id,...x.data()})); backfillYm(S.visits); softRender(); },e=>console.warn(e));
   unsub.push(()=>visitUnsub&&visitUnsub());
 }
 let srT;
@@ -288,7 +299,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.6 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.7 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -487,7 +498,15 @@ function renderGeoSettings(v){
    <div class="field"><label>Nama perusahaan (opsional, dicetak di foto)</label><input class="input" id="gCo" value="${esc(s.companyName)}" maxlength="40"></div>
   </div></div></div>
   <button class="btn primary block" id="gSave" style="margin-top:16px;padding:16px">Simpan & Terapkan ke Semua Sales</button>
-  <div class="sub" style="text-align:center;margin:12px 0 30px;font-size:12.5px">${s.updatedAt?'Terakhir diubah '+fmtDate(s.updatedAt)+' '+fmtTime(s.updatedAt).slice(0,5):''}</div>`;
+  <div class="sub" style="text-align:center;margin:12px 0 10px;font-size:12.5px">${s.updatedAt?'Terakhir diubah '+fmtDate(s.updatedAt)+' '+fmtTime(s.updatedAt).slice(0,5):''}</div>
+  <h2>Arsip foto bulanan</h2>
+  <div class="glass card">
+    <div class="sub" style="font-size:13.5px;margin-bottom:10px">Download laporan Excel + semua foto kunjungan satu bulan dalam file .zip, lalu hapus foto dari server supaya kuota gratis tidak penuh. Data kunjungan, jam, durasi, dan foto kecil tetap ada di aplikasi. <b>Sebaiknya dilakukan di laptop.</b></div>
+    <select class="input" id="arMonth">${archiveMonths().map(m=>`<option value="${m.v}">${m.l}</option>`).join('')}</select>
+    <button class="btn primary block" id="arGo" style="margin-top:10px">${IC.dl} Download Arsip</button>
+    <div class="sub" id="arMsg" style="margin-top:10px;font-size:13px"></div>
+  </div><div style="height:30px"></div>`;
+  $('#arGo').onclick=()=>runArchive($('#arMonth').value);
   $('#gRad').oninput=e=>$('#rv').textContent=e.target.value+' m';
   $('#gAcc').oninput=e=>$('#av').textContent='±'+e.target.value+' m';
   $('#gSave').onclick=async()=>{
@@ -495,6 +514,68 @@ function renderGeoSettings(v){
       watermark:$('#gWm').value.trim()||'GeoVisit', companyName:$('#gCo').value.trim(), updatedAt:Date.now(), updatedBy:S.user.uid };
     try{ await db.doc('settings/geotag').set(d,{merge:true}); toast('✅ Setting diterapkan ke semua sales'); }catch(e){ toast('Gagal: '+authErr(e)); }
   };
+}
+/* ---------------- arsip bulanan ---------------- */
+const BULAN_P=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+function archiveMonths(){ const out=[]; const d=new Date(); d.setDate(1);
+  for(let i=0;i<24;i++){ out.push({v:d.getFullYear()+'-'+pad(d.getMonth()+1), l:BULAN_P[d.getMonth()]+' '+d.getFullYear()+(i===0?' (bulan ini)':'')}); d.setMonth(d.getMonth()-1); }
+  return out; }
+async function runArchive(ym){
+  const msg=$('#arMsg'), btn=$('#arGo'); const say=t=>{ if(msg) msg.innerHTML=t; };
+  const [y,m]=ym.split('-').map(Number); const from=new Date(y,m-1,1).getTime(), to=new Date(y,m,1).getTime();
+  btn.disabled=true; say('<span class="spinner"></span> Mengambil data kunjungan…');
+  try{
+    const q=await db.collection('visits').where('time','>=',from).where('time','<',to).orderBy('time').get({source:'server'});
+    const list=q.docs.map(d=>({id:d.id,...d.data()}));
+    if(!list.length){ say('Tidak ada kunjungan di bulan ini.'); btn.disabled=false; return; }
+    const files=[]; const name=`Arsip_GeoVisit_${ym}`;
+    files.push({name:`${name}/Laporan_Kunjungan_${ym}.xlsx`, data:exportVisits(list,true)});
+    const photoIds=[]; let n=0;
+    for(const v of list){
+      const sub=`${name}/${String(v.salesName||'Sales').replace(/[^A-Za-z0-9]+/g,'_')}/`;
+      for(const [pid,tag,time] of [[v.id,'IN',v.time],[v.id+'_out','OUT',v.outTime]]){
+        if(tag==='OUT' && v.status!=='out') continue;
+        n++; say(`<span class="spinner"></span> Mengambil foto ${n}… (${list.length} kunjungan)`);
+        try{ const p=await db.doc('photos/'+pid).get({source:'server'}); if(!p.exists) continue;
+          const bin=atob(p.data().data); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i);
+          files.push({name:sub+tag+'_'+photoName({...v,time}), data:a}); photoIds.push(pid);
+        }catch(e){}
+      }
+    }
+    say('<span class="spinner"></span> Membuat file zip…');
+    const zip=makeZip(files); saveBlob(zip, name+'.zip');
+    const mb=(zip.size/1048576).toFixed(1);
+    say(`✅ Arsip ${list.length} kunjungan, ${photoIds.length} foto (${mb} MB) sudah didownload sebagai <b>${name}.zip</b>.`);
+    if(!photoIds.length){ btn.disabled=false; return; }
+    await new Promise(r=>setTimeout(r,800));
+    if(!confirmBox(`Pastikan file ${name}.zip sudah tersimpan dan bisa dibuka.\n\nHapus ${photoIds.length} foto ${ym} dari server sekarang? Data kunjungan & foto kecil tetap ada. Ini tidak bisa dibatalkan.`)){ say(msg.innerHTML+'<br>Foto di server tidak dihapus.'); btn.disabled=false; return; }
+    say('<span class="spinner"></span> Menghapus foto dari server…');
+    for(let i=0;i<photoIds.length;i+=400){ const b=db.batch(); photoIds.slice(i,i+400).forEach(id=>b.delete(db.doc('photos/'+id))); await b.commit(); }
+    const vids=[...new Set(photoIds.map(id=>id.replace(/_out$/,'')))];
+    for(let i=0;i<vids.length;i+=400){ const b=db.batch(); vids.slice(i,i+400).forEach(id=>b.update(db.doc('visits/'+id),{archived:true})); await b.commit(); }
+    say(`✅ Selesai. ${photoIds.length} foto ${ym} sudah diarsipkan dan dihapus dari server.`); toast('Arsip selesai');
+  }catch(e){ say('Gagal: '+esc(authErr(e))); }
+  btn.disabled=false;
+}
+/* zip sederhana (tanpa kompresi; foto JPG memang sudah terkompres) */
+const CRC_T=(()=>{ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c>>>0; } return t; })();
+function crc32(a){ let c=0xFFFFFFFF; for(let i=0;i<a.length;i++) c=CRC_T[(c^a[i])&255]^(c>>>8); return (c^0xFFFFFFFF)>>>0; }
+function makeZip(files){
+  const enc=new TextEncoder(); const parts=[], central=[]; let off=0;
+  const now=new Date(); const dt=((now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1)), dd=(((now.getFullYear()-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate());
+  for(const f of files){
+    const nm=enc.encode(f.name), data=f.data, crc=crc32(data);
+    const h=new DataView(new ArrayBuffer(30)); h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0x0800,true); h.setUint16(8,0,true);
+    h.setUint16(10,dt,true); h.setUint16(12,dd,true); h.setUint32(14,crc,true); h.setUint32(18,data.length,true); h.setUint32(22,data.length,true); h.setUint16(26,nm.length,true); h.setUint16(28,0,true);
+    parts.push(h.buffer,nm,data);
+    const c=new DataView(new ArrayBuffer(46)); c.setUint32(0,0x02014b50,true); c.setUint16(4,20,true); c.setUint16(6,20,true); c.setUint16(8,0x0800,true); c.setUint16(10,0,true);
+    c.setUint16(12,dt,true); c.setUint16(14,dd,true); c.setUint32(16,crc,true); c.setUint32(20,data.length,true); c.setUint32(24,data.length,true); c.setUint16(28,nm.length,true);
+    c.setUint32(42,off,true); central.push(c.buffer,nm);
+    off+=30+nm.length+data.length;
+  }
+  const csize=central.reduce((a,b)=>a+(b.byteLength),0);
+  const e=new DataView(new ArrayBuffer(22)); e.setUint32(0,0x06054b50,true); e.setUint16(8,files.length,true); e.setUint16(10,files.length,true); e.setUint32(12,csize,true); e.setUint32(16,off,true);
+  return new Blob([...parts,...central,e.buffer],{type:'application/zip'});
 }
 const toggle=(id,t,d,on)=>`<div class="setrow"><div><b>${t}</b><div class="sub" style="font-size:12.5px">${d}</div></div><label class="switch"><input type="checkbox" id="${id}" ${on?'checked':''}><i></i></label></div>`;
 
@@ -656,12 +737,12 @@ async function openVisit(id){
       const blob=b64ToBlob(p.data().data); const url=URL.createObjectURL(blob);
       if($('#ph_'+k,b)) $('#ph_'+k,b).innerHTML=`<img class="preview" src="${url}">`;
       const dl=$('#dl_'+k,b); if(dl){ dl.disabled=false; dl.onclick=()=>saveBlob(blob,photoName({...v,time})); }
-    }catch(e){ if($('#ph_'+k,b)) $('#ph_'+k,b).innerHTML=`<img class="preview" src="${thumb||''}"><div class="sub" style="text-align:center;margin-top:6px">${navigator.onLine?'Foto belum ter-upload':'Offline: hanya pratinjau'}</div>`; }
+    }catch(e){ if($('#ph_'+k,b)) $('#ph_'+k,b).innerHTML=`<img class="preview" src="${thumb||''}"><div class="sub" style="text-align:center;margin-top:6px">${v.archived?'Foto asli sudah diarsipkan supervisor (lihat file arsip .zip)':navigator.onLine?'Foto belum ter-upload':'Offline: hanya pratinjau'}</div>`; }
   };
   load('in',id,v.thumb,v.time); if(v.status==='out') load('out',id+'_out',v.outThumb,v.outTime);
 }
-function exportVisits(list){
-  if(!list.length) return toast('Tidak ada data untuk diekspor');
+function exportVisits(list,asBuffer){
+  if(!list.length) return asBuffer? null : toast('Tidak ada data untuk diekspor');
   const rows=list.map(v=>({ 'Tanggal':fmtDate(v.time), 'Jam':fmtTime(v.time), 'Sales':v.salesName||'', 'ID Customer':v.customerId, 'Nama Customer':v.customerName,
     'Alamat Customer':v.customerAddress||'', 'Latitude Check-in':+(+v.lat).toFixed(6), 'Longitude Check-in':+(+v.lng).toFixed(6), 'Akurasi GPS (m)':Math.round(v.acc),
     'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Radius (m)':v.radius||'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
@@ -670,6 +751,7 @@ function exportVisits(list){
     'Hasil':v.hasil||'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
   const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');
+  if(asBuffer) return new Uint8Array(XLSX.write(wb,{bookType:'xlsx',type:'array'}));
   const d=new Date(); saveBlob(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`Laporan_Kunjungan_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.xlsx`);
 }
 
@@ -772,7 +854,7 @@ const CI = {
           visit={...CI.visit,...upd,time:CI.time};
         } else {
           const ref=db.collection('visits').doc();
-          visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time, status:'in',
+          visit={ customerId:c.id, customerName:c.nama, customerAddress:c.alamat||'', salesId:S.user.uid, salesName:S.profile.name, time:CI.time, ym:ymOf(CI.time), status:'in',
             lat:CI.fix.lat, lng:CI.fix.lng, acc:CI.fix.acc, address:CI.addr, distance:CI.meta.distance, inRadius:CI.meta.inRadius, radius:SET.radius,
             hasil:'', catatan:'', thumb, createdAt:firebase.firestore.FieldValue.serverTimestamp() };
           b.set(ref,visit); b.set(db.doc('photos/'+ref.id),{salesId:S.user.uid, data:photo});
@@ -788,13 +870,13 @@ const CI = {
     };
   },
 };
-/* foto untuk server: maks ~850KB base64 (batas dokumen Firestore 1MB) */
+/* foto untuk server: maks ~300KB base64 (hemat kuota; foto asli tetap di galeri HP) */
 async function photoB64(blob){
   const img=await loadImg(URL.createObjectURL(blob));
-  for(const [max,q] of [[1600,.82],[1400,.75],[1200,.7],[1000,.65],[800,.6]]){
+  for(const [max,q] of [[1280,.72],[1152,.66],[1024,.6],[900,.55],[800,.5]]){
     const s=Math.min(1,max/Math.max(img.width,img.height)); const c=document.createElement('canvas'); c.width=Math.round(img.width*s); c.height=Math.round(img.height*s);
     c.getContext('2d').drawImage(img,0,0,c.width,c.height); const d=c.toDataURL('image/jpeg',q).split(',')[1];
-    if(d.length<850000) return d;
+    if(d.length<300000) return d;
   }
   throw new Error('Foto terlalu besar');
 }
