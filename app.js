@@ -218,9 +218,24 @@ function renderSalesVisit(v){
   </div>
   <div class="row between" style="margin:18px 4px 8px"><h2 style="margin:0">Visit hari ini</h2><span class="sub">${today.length} visit${open?` · <b style="color:#bef264">${open} belum check-out</b>`:''}</span></div>
   <div class="vlist glass">${today.length? today.map(x=>vrowHTML(x)).join('') : '<div class="empty">Belum ada visit hari ini.<br>Tekan <b>Tambah Visit</b> untuk check-in.</div>'}</div>
-  <div class="addbar"><button class="btn primary block addvisit" id="addVisit"><span class="plus">+</span> Tambah Visit</button></div>`;
+  <div class="addbar"><button class="btn primary block addvisit" id="addVisit"><span class="plus">+</span> Tambah Visit</button></div>
+  <div class="row between" style="margin:22px 4px 8px"><h2 style="margin:0">Bengkel terdekat</h2><button class="chip" id="nearAll">Lihat semua</button></div>
+  <div class="glass card gps" id="gpscard"></div>
+  <div class="list" id="nearList"></div>`;
   v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
   $('#addVisit').onclick=startNewVisit;
+  $('#nearAll').onclick=()=>{ S.filter='near'; go('route'); };
+  updateGpsCard(); drawNear();
+}
+let nearKey='';
+function drawNear(force){
+  const el=$('#nearList'); if(!el) return;
+  if(!S.pos){ el.innerHTML='<div class="glass card empty" style="padding:22px">Menunggu lokasi GPS…</div>'; return; }
+  const k=S.pos.lat.toFixed(4)+','+S.pos.lng.toFixed(4)+':'+S.customers.length;
+  if(!force && k===nearKey && el.children.length) return; nearKey=k;
+  const l=myCustomers().filter(hasLoc).map(c=>[c,distTo(c)]).sort((a,b)=>a[1]-b[1]).slice(0,5).map(x=>x[0]);
+  el.innerHTML=l.length? l.map(c=>itemHTML(c)).join('') : '<div class="glass card empty">Belum ada pelanggan dengan koordinat.</div>';
+  bindItems(el);
 }
 function startNewVisit(){
   const o=openVisitNow();
@@ -231,11 +246,13 @@ function pickCustomer(){
   const day=todayName(); const list=myCustomers(); let q='';
   const b=openSheet(`<div class="row between"><b style="font-size:19px">Pilih Pelanggan</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
     <div class="glass search" style="margin-top:12px">${IC.search}<input id="pq" placeholder="Cari nama / alamat / kode…"></div>
-    <div class="sub" style="margin:2px 4px 8px">Urut: jadwal hari ${day}, lalu yang terdekat</div><div id="plist"></div>`);
+    <div class="chips" style="padding-top:0"><button class="chip on" data-pm="near">Terdekat</button><button class="chip" data-pm="today">Jadwal ${day}</button><button class="chip" data-pm="all">Semua A-Z</button></div><div id="plist"></div>`);
+  let mode='near';
+  b.querySelectorAll('[data-pm]').forEach(x=>x.onclick=()=>{ mode=x.dataset.pm; b.querySelectorAll('[data-pm]').forEach(y=>y.classList.toggle('on',y===x)); draw(); });
   $('#shClose',b).onclick=closeSheet;
   const draw=()=>{ const t=q.toLowerCase().trim();
-    const l=list.filter(c=>!t||`${c.nama} ${c.alamat} ${c.kode} ${c.telp}`.toLowerCase().includes(t))
-      .sort((a,c)=>(scheduledOn(c,day)-scheduledOn(a,day))||((distTo(a)??1e12)-(distTo(c)??1e12))||a.nama.localeCompare(c.nama)).slice(0,80);
+    const l=list.filter(c=>(!t||`${c.nama} ${c.alamat} ${c.kode} ${c.telp}`.toLowerCase().includes(t)) && (mode!=='today'||scheduledOn(c,day)))
+      .sort((a,c)=> mode==='all'? a.nama.localeCompare(c.nama) : ((distTo(a)??1e12)-(distTo(c)??1e12))||a.nama.localeCompare(c.nama)).slice(0,80);
     $('#plist',b).innerHTML=l.length? l.map(c=>itemHTML(c)).join('') : '<div class="sub" style="text-align:center;padding:20px">Tidak ditemukan</div>';
     $('#plist',b).querySelectorAll('[data-cid]').forEach(x=>x.onclick=()=>{ const c=S.customers.find(y=>y.id===x.dataset.cid); closeSheet(); setTimeout(()=>CI.open(c,'in'),60); });
   };
@@ -271,7 +288,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.2 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.3 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -286,7 +303,8 @@ function renderDash(v){
   const nominal=orders.reduce((s,x)=>s+(+x.nominal||0),0);
   const day=todayName(); const sched=S.customers.filter(c=>scheduledOn(c,day));
   const per=sales.map(s=>{ const vs=today.filter(x=>x.salesId===s.uid); const last=vs.sort((a,b)=>b.time-a.time)[0];
-    const mySched=sched.filter(c=>c.salesId===s.uid).length; return {s,n:vs.length,inR:vs.filter(x=>x.inRadius).length,last,mySched}; }).sort((a,b)=>b.n-a.n);
+    const mySched=sched.filter(c=>c.salesId===s.uid).length; const dn=vs.filter(x=>x.outTime);
+    return {s,n:vs.length,inR:vs.filter(x=>x.inRadius).length,last,mySched,avg:dn.length?Math.round(dn.reduce((a,x)=>a+durMin(x),0)/dn.length):null}; }).sort((a,b)=>b.n-a.n);
   v.innerHTML=`<div class="sub">${fmtDate(Date.now())}</div><h1>Dashboard <span class="grad-text">Supervisor</span></h1>
   <div class="kpis">
     <div class="glass stat"><b>${today.length}</b><span>Kunjungan hari ini</span></div>
@@ -295,10 +313,10 @@ function renderDash(v){
     <div class="glass stat"><b>${orders.length}</b><span>Order${nominal?' · Rp '+nominal.toLocaleString('id-ID'):''}</span></div>
   </div>
   <div class="home-grid"><div>
-    <h2>Performa sales hari ini</h2>
+    <div class="row between"><h2>Performa sales hari ini</h2><button class="chip" onclick="S.vmode='dur';go('visits')">⏱ Durasi per bengkel</button></div>
     ${per.length? per.map(p=>`<div class="glass item"><div class="avatar ${p.n?'done':''}">${esc(initials(p.s.name))}</div><div class="meta"><div class="name">${esc(p.s.name)}${p.s.active?'':' <span class="tag">nonaktif</span>'}</div>
       <div class="addr">${p.last?'Terakhir: '+esc(p.last.customerName)+' · '+fmtTime(p.last.time).slice(0,5):'Belum ada kunjungan'}</div></div>
-      <div style="text-align:right"><b style="font-size:20px">${p.n}</b><div class="sub" style="font-size:11.5px">${p.inR} dlm radius</div></div></div>`).join('')
+      <div style="text-align:right"><b style="font-size:20px">${p.n}</b><div class="sub" style="font-size:11.5px">${p.inR} dlm radius${p.avg!=null?' · ⏱ '+fmtDur(p.avg):''}</div></div></div>`).join('')
       : `<div class="glass card empty">Belum ada akun sales.<br><button class="btn primary" style="margin-top:12px" onclick="go('team')">Tambah Sales</button></div>`}
     ${S.customers.length?'':`<div class="glass card" style="margin-top:12px"><b>Database pelanggan masih kosong</b><div class="sub" style="margin:6px 0 12px">Import Excel atau muat data awal ${window.SEED_CUSTOMERS?SEED_CUSTOMERS.length:''} pelanggan.</div><button class="btn primary block" onclick="go('customers')">Buka Pelanggan</button></div>`}
   </div><div>
@@ -307,13 +325,32 @@ function renderDash(v){
   </div></div>`;
   v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
 }
+const durMin = x => x.outTime? Math.max(1,Math.round((x.outTime-x.time)/60000)) : null;
+const fmtDur = m => m==null? '—' : m<60? m+' mnt' : Math.floor(m/60)+' j '+(m%60)+' mnt';
+function durationHTML(list){
+  const done=list.filter(x=>x.outTime); const tot=done.reduce((a,x)=>a+durMin(x),0);
+  const avg=done.length? Math.round(tot/done.length) : null; const open=list.filter(isOpenV).length;
+  const per=salesList().map(s=>{ const d=done.filter(x=>x.salesId===s.uid); return {s,n:d.length,avg:d.length?Math.round(d.reduce((a,x)=>a+durMin(x),0)/d.length):null,tot:d.reduce((a,x)=>a+durMin(x),0)}; }).filter(p=>p.n);
+  const multiDay = S.hist!=='today';
+  return `<div class="kpis">
+    <div class="glass stat"><b>${done.length}</b><span>Selesai check-out</span></div>
+    <div class="glass stat"><b>${fmtDur(avg)}</b><span>Rata-rata per bengkel</span></div>
+    <div class="glass stat"><b>${fmtDur(tot||null)}</b><span>Total waktu di bengkel</span></div>
+    <div class="glass stat"><b>${open}</b><span>Belum check-out</span></div></div>
+   ${!S.histSales && per.length>1?`<h2>Rata-rata per sales</h2><div class="glass card">${per.map(p=>`<div class="setrow"><span>${esc(p.s.name)} <span class="sub">(${p.n} bengkel)</span></span><b>${fmtDur(p.avg)}</b></div>`).join('')}</div>`:''}
+   <h2>Durasi per bengkel</h2>
+   <div class="glass dtable"><div class="drow dhead"><span>Bengkel</span><span>In</span><span>Out</span><span>Durasi</span></div>
+   ${list.length? list.slice().sort((a,b)=>b.time-a.time).map(x=>`<button class="drow" data-vid="${esc(x.id)}"><span><b>${esc(x.customerName)}</b><small>${[S.histSales?'':'👤 '+esc(x.salesName), multiDay?fmtDate(x.time):''].filter(Boolean).join(' · ')}</small></span><span>${hm(x.time)}</span><span>${x.outTime?hm(x.outTime):'<span class="stb in">Check-In</span>'}</span><span class="dur ${durMin(x)>=60?'long':''}">${fmtDur(durMin(x))}</span></button>`).join('') : '<div class="empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
+}
 function renderVisits(v){
   let list=periodFilter(S.visits); if(S.histSales) list=list.filter(x=>x.salesId===S.histSales);
-  const inR=list.filter(x=>x.inRadius).length;
+  const inR=list.filter(x=>x.inRadius).length; S.vmode=S.vmode||'list';
   v.innerHTML=`<div class="row between"><div><h1>Kunjungan</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div><button class="btn ghost" id="exp">${IC.dl} Excel</button></div>
+   <div class="seg glass"><button class="${S.vmode==='list'?'on':''}" data-vm="list">Daftar kunjungan</button><button class="${S.vmode==='dur'?'on':''}" data-vm="dur">Durasi per bengkel</button></div>
    <div class="chips">${Object.entries(PERIODS).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
    <select class="input" id="fs" style="margin-bottom:12px"><option value="">Semua sales</option>${salesList().map(s=>`<option value="${s.uid}" ${S.histSales===s.uid?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
-   <div class="list grid">${list.length? list.map(x=>visitItemHTML(x,true)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
+   ${S.vmode==='dur'? durationHTML(list) : `<div class="list grid">${list.length? list.map(x=>visitItemHTML(x,true)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`}`;
+  v.querySelectorAll('[data-vm]').forEach(b=>b.onclick=()=>{ S.vmode=b.dataset.vm; render(); });
   v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; subscribeSupVisits(); render(); });
   $('#fs').onchange=e=>{ S.histSales=e.target.value; render(); };
   v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
@@ -492,7 +529,7 @@ function openCustomer(id){
     <button class="iconbtn glass" id="shClose">${IC.x}</button></div>
    ${hasLoc(c)?'<div class="minimap" id="miniMap"></div>':''}
    <div class="kv"><span>Alamat</span><span>${esc(c.alamat||'—')}${c.kota?', '+esc(c.kota):''}</span><span>Telepon</span><span>${esc(c.telp||'—')}</span><span>Jadwal</span><span>${esc(c.hari||'—')}</span>
-    <span>Kode</span><span>${esc(c.kode||'—')} · ID ${esc(c.id)}</span>${hasLoc(c)?`<span>Koordinat</span><span>${(+c.lat).toFixed(6)}, ${(+c.lng).toFixed(6)}</span>`:''}</div>
+    <span>Kode</span><span>${esc(c.kode||'—')} · ID ${esc(c.id)}</span>${hasLoc(c)?`<span>Latitude</span><span>${(+c.lat).toFixed(6)}</span><span>Longitude</span><span>${(+c.lng).toFixed(6)}</span>`:''}</div>
    ${sup?`<div class="kv" style="margin-top:0"><span>Sales</span><span>${esc((S.team.find(t=>t.uid===c.salesId)||{}).name||'Belum dibagi')}</span></div><button class="btn primary block" id="cEdit">✏️ Edit Pelanggan & Titik Koordinat</button>`
    :(openHere?`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-out (Foto Geotag)</button>`:`<button class="btn primary block" id="shCheckin" style="padding:16px">${IC.cam} Check-in (Foto Geotag)</button>`)}
    <div class="btns" style="margin-top:10px">
@@ -540,9 +577,10 @@ function customerForm(c){
   let pt= hasLoc(c)? {lat:+c.lat,lng:+c.lng} : null;
   const b=openSheet(`<div class="row between"><b style="font-size:19px">${edit?'Edit':'Tambah'} Pelanggan</b><button class="iconbtn glass" id="shClose">${IC.x}</button></div>
    <div class="field" style="margin-top:14px"><label>Nama toko / pelanggan *</label><input class="input" id="fNama" value="${esc(c.nama||'')}" placeholder="mis. MAJU JAYA MOTOR"></div>
-   <div class="field"><label>Titik koordinat (tempel dari Google Maps)</label>
-     <div class="row"><input class="input" id="fKoor" placeholder="1.158428, 104.026459 atau link Google Maps" value="${pt?pt.lat.toFixed(6)+', '+pt.lng.toFixed(6):''}"><button class="iconbtn glass" id="fGps" title="Pakai lokasi saya" style="flex:none">${IC.target}</button></div>
-     <div class="sub" id="fKoorMsg" style="font-size:12px;margin:6px 4px 0">Di Google Maps: tekan lama titik lokasi › salin angka koordinatnya. Atau ketuk peta di bawah.</div></div>
+   <div class="row" style="gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label>Latitude</label><input class="input" id="fLat" inputmode="decimal" placeholder="1.158428" value="${pt?pt.lat.toFixed(6):''}"></div>
+     <div class="field" style="flex:1"><label>Longitude</label><input class="input" id="fLng" inputmode="decimal" placeholder="104.026459" value="${pt?pt.lng.toFixed(6):''}"></div>
+     <button class="iconbtn glass" id="fGps" title="Pakai lokasi saya" style="flex:none;margin-bottom:12px">${IC.target}</button></div>
+   <div class="sub" id="fKoorMsg" style="font-size:12px;margin:-4px 4px 8px">Dari Google Maps: tekan lama titik lokasi, salin angkanya (angka pertama = Latitude, kedua = Longitude). Bisa juga tempel langsung "1.15, 104.02" atau link Google Maps di kolom Latitude, nanti dipisah otomatis. Atau ketuk peta di bawah.</div>
    <div class="minimap" id="fMap" style="height:210px"></div>
    <div class="field"><label>Alamat</label><textarea class="input" id="fAlamat" style="min-height:60px" placeholder="Terisi otomatis dari titik koordinat">${esc(c.alamat||'')}</textarea></div>
    <div class="row" style="gap:10px"><div class="field" style="flex:1"><label>Kota</label><input class="input" id="fKota" value="${esc(c.kota||'')}"></div><div class="field" style="flex:1"><label>Telepon</label><input class="input" id="fTelp" inputmode="tel" value="${esc(c.telp||'')}"></div></div>
@@ -554,12 +592,16 @@ function customerForm(c){
   $('#shClose',b).onclick=closeSheet;
   b.querySelectorAll('[data-day]').forEach(x=>x.onclick=()=>{ const d=x.dataset.day; sel.has(d)?sel.delete(d):sel.add(d); x.classList.toggle('on'); });
   let marker=null;
-  const setPt=async(p,fromMap)=>{ pt=p; $('#fKoor',b).value=p.lat.toFixed(6)+', '+p.lng.toFixed(6);
+  const setPt=async(p,fromMap,typed)=>{ pt=p; if(typed!=='lat') $('#fLat',b).value=p.lat.toFixed(6); if(typed!=='lng') $('#fLng',b).value=p.lng.toFixed(6);
     if(marker) marker.setLatLng([p.lat,p.lng]); else if(sheetMap){ marker=L.marker([p.lat,p.lng],{draggable:true}).addTo(sheetMap); marker.on('dragend',e=>{ const l=e.target.getLatLng(); setPt({lat:l.lat,lng:l.lng},true); }); }
     if(sheetMap && !fromMap) sheetMap.setView([p.lat,p.lng],17);
     $('#fKoorMsg',b).textContent='✓ Titik koordinat tersimpan';
     if(!$('#fAlamat',b).value.trim()){ const a=await reverseGeocode(p.lat,p.lng); if(!/offline|tidak ditemukan/i.test(a) && !$('#fAlamat',b).value.trim()) $('#fAlamat',b).value=a; } };
-  $('#fKoor',b).oninput=e=>{ const p=parseCoords(e.target.value); if(p) setPt(p); else $('#fKoorMsg',b).textContent= /goo\.gl|maps\.app/.test(e.target.value)? 'Link pendek belum bisa dibaca. Buka link-nya, lalu salin angka koordinat (mis. 1.158428, 104.026459).' : 'Format belum dikenali. Contoh: 1.158428, 104.026459'; };
+  const readLL=()=>{ const la=parseFloat(String($('#fLat',b).value).replace(',','.')), ln=parseFloat(String($('#fLng',b).value).replace(',','.')); return (!isNaN(la)&&!isNaN(ln)&&Math.abs(la)<=90&&Math.abs(ln)<=180)? {lat:la,lng:ln} : null; };
+  const onLL=which=>e=>{ const raw=e.target.value;
+    if(/[,;\s]\s*-?\d|maps|goo\.gl|@/.test(raw.trim())){ const p=parseCoords(raw); if(p) return setPt(p); if(/goo\.gl|maps\.app/.test(raw)) return $('#fKoorMsg',b).textContent='Link pendek belum bisa dibaca. Buka link-nya, lalu salin angka koordinatnya.'; }
+    const p=readLL(); if(p) setPt(p,false,which); else { pt=null; $('#fKoorMsg',b).textContent=($('#fLat',b).value||$('#fLng',b).value)?'Isi Latitude dan Longitude dengan angka, contoh 1.158428 dan 104.026459':''; } };
+  $('#fLat',b).oninput=onLL('lat'); $('#fLng',b).oninput=onLL('lng');
   $('#fGps',b).onclick=()=>{ if(!S.pos) return toast('Lokasi belum tersedia'); setPt({lat:S.pos.lat,lng:S.pos.lng}); };
   setTimeout(()=>{
     const ctr= pt || (S.pos?{lat:S.pos.lat,lng:S.pos.lng}:null) || (S.customers.find(hasLoc)||{lat:-2.5,lng:118});
@@ -569,7 +611,7 @@ function customerForm(c){
   },60);
   $('#fSave',b).onclick=async()=>{
     const nama=$('#fNama',b).value.trim().toUpperCase(); if(!nama) return $('#fErr',b).textContent='Nama pelanggan wajib diisi';
-    if($('#fKoor',b).value.trim() && !pt) return $('#fErr',b).textContent='Titik koordinat belum valid';
+    if(($('#fLat',b).value.trim()||$('#fLng',b).value.trim()) && !pt) return $('#fErr',b).textContent='Latitude / Longitude belum valid';
     let id=edit? c.id : ($('#fId',b).value.trim() || ('C'+Date.now().toString(36).toUpperCase())); id=id.replace(/\//g,'_');
     if(!edit && S.customers.some(x=>x.id===id)) return $('#fErr',b).textContent='ID pelanggan sudah dipakai';
     const data={ nama, alamat:$('#fAlamat',b).value.trim(), kota:$('#fKota',b).value.trim(), telp:$('#fTelp',b).value.trim(), kode:$('#fKode',b).value.trim(),
@@ -589,7 +631,7 @@ function b64ToBlob(b64){ const bin=atob(b64); const a=new Uint8Array(bin.length)
 async function openVisit(id){
   const v=S.visits.find(x=>x.id===id); if(!v) return;
   const sup=S.role==='supervisor'; const mineOpen=!sup && isOpenV(v);
-  const loc=(lat,lng,acc,addr,dist,inR,rad)=>`<span>Koordinat</span><span>${(+lat).toFixed(6)}, ${(+lng).toFixed(6)} (±${Math.round(acc)} m)</span>
+  const loc=(lat,lng,acc,addr,dist,inR,rad)=>`<span>Latitude</span><span>${(+lat).toFixed(6)}</span><span>Longitude</span><span>${(+lng).toFixed(6)}</span><span>Akurasi</span><span>±${Math.round(acc)} m</span>
     <span>Alamat GPS</span><span>${esc(addr||'-')}</span>
     <span>Jarak</span><span><span class="badge ${inR?'ok':'bad'}">${dist!=null?fmtDist(dist):'Tanpa lokasi pelanggan'} · ${inR?'Dalam radius':'Di luar radius'}</span> <span class="sub">(maks ${rad||'-'} m)</span></span>`;
   const ph=(k,thumb)=>`<div id="ph_${k}" class="phwrap"><img class="preview" src="${thumb||''}" style="filter:blur(2px)"><div class="sub" style="text-align:center;margin-top:6px"><span class="spinner"></span> Memuat foto…</div></div>`;
@@ -624,7 +666,7 @@ function exportVisits(list){
     'Alamat Customer':v.customerAddress||'', 'Latitude Check-in':+(+v.lat).toFixed(6), 'Longitude Check-in':+(+v.lng).toFixed(6), 'Akurasi GPS (m)':Math.round(v.acc),
     'Alamat GPS':v.address||'', 'Jarak ke Customer (m)':v.distance!=null?Math.round(v.distance):'', 'Radius (m)':v.radius||'', 'Status Lokasi':v.inRadius?'Dalam radius':'Di luar radius',
     'Status':v.status==='in'?'Belum check-out':'Selesai', 'Jam Check-out':v.outTime?fmtTime(v.outTime):'', 'Durasi (menit)':v.outTime?Math.round((v.outTime-v.time)/60000):'',
-    'Jarak Check-out (m)':v.outDistance!=null?Math.round(v.outDistance):'', 'Alamat GPS Check-out':v.outAddress||'',
+    'Latitude Check-out':v.outLat!=null?+(+v.outLat).toFixed(6):'', 'Longitude Check-out':v.outLng!=null?+(+v.outLng).toFixed(6):'', 'Jarak Check-out (m)':v.outDistance!=null?Math.round(v.outDistance):'', 'Alamat GPS Check-out':v.outAddress||'',
     'Hasil':v.hasil||'', 'Nominal Order':v.nominal?+v.nominal:'', 'Catatan':v.catatan||'', 'Link Maps':`https://www.google.com/maps?q=${v.lat},${v.lng}` }));
   const ws=XLSX.utils.json_to_sheet(rows); ws['!cols']=Object.keys(rows[0]).map(k=>({wch:Math.max(12,k.length+2)}));
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Kunjungan');

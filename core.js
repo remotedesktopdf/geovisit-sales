@@ -86,7 +86,7 @@ function onPos(first){
   if(S.meMarker && S.map){ S.meMarker.setLatLng([S.pos.lat,S.pos.lng]); }
   const k=S.pos.lat.toFixed(3)+','+S.pos.lng.toFixed(3);
   if(k!==lastGeoKey){ lastGeoKey=k; reverseGeocode(S.pos.lat,S.pos.lng).then(a=>{ S.addr=a; updateGpsCard(); }); }
-  if(first && ['route','home','customers','dash'].includes(S.tab)) render();
+  if(first && ['route','home','customers','dash','visit'].includes(S.tab)) render(); else if(window.drawNear) drawNear();
   if(CI.active) CI.update();
 }
 const geoCache={};
