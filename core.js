@@ -89,6 +89,12 @@ function onPos(first){
   if(first && ['route','home','customers','dash','visit'].includes(S.tab)) render(); else if(window.drawNear) drawNear();
   if(CI.active) CI.update();
 }
+
+/* hemat baterai: GPS mati saat aplikasi di latar belakang, hidup lagi saat dibuka */
+let gpsPaused=false;
+window.appPause=function(){ if(watchId!=null){ navigator.geolocation.clearWatch(watchId); watchId=null; gpsPaused=true; } };
+window.appResume=function(){ if(gpsPaused){ gpsPaused=false; startGPS(); } };
+document.addEventListener('visibilitychange',()=>{ document.hidden? appPause() : appResume(); });
 const geoCache={};
 async function reverseGeocode(lat,lng){
   const k=lat.toFixed(4)+','+lng.toFixed(4);
