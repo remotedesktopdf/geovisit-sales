@@ -224,8 +224,8 @@ function renderSalesVisit(v){
   <div class="hero glass vhero">
     <div style="min-width:0"><div class="sub" style="color:rgba(255,255,255,.8)">${fmtDate(now)}</div>
       <div class="hero-name">Hai, ${esc(String(S.profile.name||'').split(' ')[0])} 👋</div>
-      <div class="sub" style="color:rgba(255,255,255,.85)">${SET.companyName?esc(SET.companyName)+' · ':''}${bulan} bengkel bulan ini</div></div>
-    <div class="bigstat"><b>${bengkel}</b><span>bengkel<br>dikunjungi</span></div>
+      <div class="sub" style="color:rgba(255,255,255,.85)">${SET.companyName?esc(SET.companyName)+' · ':''}${bengkel} bengkel hari ini</div></div>
+    <div class="bigstat"><b>${bengkel}</b><span>bengkel<br>hari ini</span></div>
   </div>
   <div class="row between" style="margin:18px 4px 8px"><h2 style="margin:0">Visit hari ini</h2><span class="sub">${today.length} visit${open?` · <b style="color:#bef264">${open} belum check-out</b>`:''}</span></div>
   <div class="vlist glass">${today.length? today.map(x=>vrowHTML(x)).join('') : '<div class="empty">Belum ada visit hari ini.<br>Tekan <b>Tambah Visit</b> untuk check-in.</div>'}</div>
@@ -299,7 +299,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.7 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.8 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
