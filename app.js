@@ -45,7 +45,9 @@ function buildTabbar(){
   tb.querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
   document.body.dataset.role=S.role||'';
 }
-function go(tab){ S.tab=tab; document.querySelectorAll('#tabbar button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab)); render(); $('#view').scrollTop=0; }
+function go(tab){
+  if(S.dayOff!==0 && !['visits','history'].includes(tab)){ S.dayOff=0; if(S.role==='supervisor' && S.hist==='today' && db) subscribeSupVisits(); }
+  S.tab=tab; document.querySelectorAll('#tabbar button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab)); render(); $('#view').scrollTop=0; }
 function render(){
   if(S.map){ S.map.remove(); S.map=null; S.meMarker=null; }
   const v=$('#view');
@@ -141,11 +143,31 @@ async function salesBackfillYm(){ // sekali per HP: kunjungan lama milik sales i
   try{ const q=await db.collection('visits').where('salesId','==',S.user.uid).get(); backfillYm(q.docs.map(d=>({id:d.id,...d.data()}))); try{ localStorage.setItem('gv_ym_'+S.user.uid,'1'); }catch(e){} }catch(e){}
 }
 let visitUnsub=null;
+S.dayOff=0;   // 0 = hari ini, -1 = kemarin, dst.
+function selDay(){ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()+S.dayOff); return d; }
+function dayRange(){ const a=selDay(); const b=new Date(a); b.setDate(b.getDate()+1); return [a.getTime(),b.getTime()]; }
+function dayLabel(){ return S.dayOff===0?'Hari ini':S.dayOff===-1?'Kemarin':''; }
+function dayBarHTML(){
+  const d=selDay(); const iso=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); const t=new Date(); const max=t.getFullYear()+'-'+pad(t.getMonth()+1)+'-'+pad(t.getDate());
+  return `<div class="daybar glass"><button class="iconbtn" id="dPrev" aria-label="Hari sebelumnya">‹</button>
+    <label class="dmid"><b>${fmtDate(d)}</b><span>${dayLabel()||'Ketuk untuk pilih tanggal'}</span><input type="date" id="dPick" value="${iso}" max="${max}"></label>
+    <button class="iconbtn" id="dNext" aria-label="Hari berikutnya" ${S.dayOff>=0?'disabled':''}>›</button></div>`;
+}
+function bindDayBar(v,after){
+  const set=off=>{ S.dayOff=Math.min(0,off); S.hist='today'; after(); };
+  if($('#dPrev',v)) $('#dPrev',v).onclick=()=>set(S.dayOff-1);
+  if($('#dNext',v)) $('#dNext',v).onclick=()=>set(S.dayOff+1);
+  if($('#dPick',v)) $('#dPick',v).onchange=e=>{ if(!e.target.value) return; const [y,m,dd]=e.target.value.split('-').map(Number); const t=new Date(); t.setHours(0,0,0,0); set(Math.round((new Date(y,m-1,dd)-t)/864e5)); };
+  // geser layar kiri/kanan untuk ganti tanggal
+  let x0=null; v.ontouchstart=e=>{ x0=S.hist==='today'?e.touches[0].clientX:null; };
+  v.ontouchend=e=>{ if(x0==null) return; const dx=e.changedTouches[0].clientX-x0; x0=null; if(Math.abs(dx)>70) set(S.dayOff+(dx>0?-1:1)); };
+}
 function subscribeSupVisits(){
   if(visitUnsub){ visitUnsub(); }
-  const days= S.hist==='today'?0: S.hist==='7'?7: S.hist==='30'?30: 3650;
-  const d=new Date(); d.setHours(0,0,0,0); const since=d.getTime()-days*864e5;
-  visitUnsub=db.collection('visits').where('time','>=',since).orderBy('time','desc').onSnapshot(q=>{ S.visits=q.docs.map(x=>({id:x.id,...x.data()})); backfillYm(S.visits); softRender(); },e=>console.warn(e));
+  let q=db.collection('visits');
+  if(S.hist==='today'){ const [a,b]=dayRange(); q=q.where('time','>=',a).where('time','<',b); }
+  else { const days= S.hist==='7'?7: S.hist==='30'?30: 3650; const d=new Date(); d.setHours(0,0,0,0); q=q.where('time','>=',d.getTime()-days*864e5); }
+  visitUnsub=q.orderBy('time','desc').onSnapshot(q=>{ S.visits=q.docs.map(x=>({id:x.id,...x.data()})); backfillYm(S.visits); softRender(); },e=>console.warn(e));
   unsub.push(()=>visitUnsub&&visitUnsub());
 }
 let srT;
@@ -273,19 +295,31 @@ function renderSalesMap(v){ renderMapCommon(v, myCustomers(), S.visits.filter(x=
 function visitItemHTML(v,showSales){
   return `<button class="glass item" data-vid="${esc(v.id)}"><img class="thumb" src="${v.thumb||'icon-192.png'}" alt="">
    <div class="meta"><div class="name">${esc(v.customerName)}</div><div class="addr">${showSales?'👤 '+esc(v.salesName)+' · ':''}${fmtDate(v.time)} · ${fmtTime(v.time).slice(0,5)}</div>${stBadge(v)} ${v.hasil?`<span class="tag">${esc(v.hasil)}</span>`:''}${v._pending?'<span class="tag" style="color:#fde68a">⏳ menunggu sinyal</span>':''}</div>
-   <span class="badge ${v.inRadius?'ok':'bad'}">${v.distance!=null?fmtDist(v.distance):'?'}</span></button>`;
+   <span class="badge ${v.outTime?'ok':'warn'}" title="Durasi kunjungan">${v.outTime?'⏱ '+fmtDur(durMin(v)):'Belum check-out'}</span></button>`;
 }
 function periodFilter(list){
   const now=Date.now();
-  return list.filter(v=> S.hist==='today'? sameDay(v.time,now) : S.hist==='7'? now-v.time<7*864e5 : S.hist==='30'? now-v.time<30*864e5 : true).sort((a,b)=>b.time-a.time);
+  return list.filter(v=> S.hist==='today'? sameDay(v.time,selDay()) : S.hist==='7'? now-v.time<7*864e5 : S.hist==='30'? now-v.time<30*864e5 : true).sort((a,b)=>b.time-a.time);
 }
-const PERIODS={today:'Hari ini','7':'7 hari','30':'30 hari',all:'Semua'};
+const PERIODS={today:'Per hari','7':'7 hari','30':'30 hari',all:'Semua'};
+const oldMonths={};
+function salesSource(){
+  if(S.hist!=='today') return S.visits;
+  const ym=ymOf(selDay()); const loaded=[ymOf(Date.now()),ymOf(new Date().setDate(0))];
+  if(loaded.includes(ym)) return S.visits;
+  if(!oldMonths[ym]){ oldMonths[ym]='loading';
+    db.collection('visits').where('salesId','==',S.user.uid).where('ym','==',ym).get().then(q=>{ oldMonths[ym]=q.docs.map(d=>({id:d.id,...d.data()})); if(S.tab==='history') render(); }).catch(()=>{ delete oldMonths[ym]; }); }
+  return Array.isArray(oldMonths[ym])? oldMonths[ym] : [];
+}
 function renderMyVisits(v){
-  const list=periodFilter(S.visits); const inR=list.filter(x=>x.inRadius).length;
+  const src=salesSource(); const list=periodFilter(src); const inR=list.filter(x=>x.inRadius).length;
+  const loading=S.hist==='today' && !src.length && oldMonths[ymOf(selDay())]==='loading';
   v.innerHTML=`<div class="row between"><div><h1>Kunjungan Saya</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div></div>
    <div class="chips">${Object.entries(PERIODS).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
-   <div class="list grid">${list.length? list.map(x=>visitItemHTML(x)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`;
-  v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; render(); });
+   ${S.hist==='today'?dayBarHTML():''}
+   <div class="list grid">${list.length? list.map(x=>visitItemHTML(x)).join('') : `<div class="glass card empty">${loading?'<span class="spinner"></span> Memuat…':'Belum ada kunjungan pada tanggal / periode ini.'}</div>`}</div>`;
+  v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; if(S.hist==='today') S.dayOff=0; render(); });
+  bindDayBar(v,render);
   v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
 }
 function renderAccount(v){
@@ -299,7 +333,7 @@ function renderAccount(v){
   </div>
   ${window.AndroidBridge?`<h2>Perangkat</h2><div class="glass card"><div class="setrow"><div><b>Simpan foto ke Galeri</b><div class="sub" style="font-size:12.5px">Folder Pictures/GeoVisit</div></div><label class="switch"><input type="checkbox" id="sGal" ${SET.autoGallery?'checked':''}><i></i></label></div></div>`:''}
   <button class="btn danger block" id="lo" style="margin-top:22px">Keluar</button>
-  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.8 · Peta © OpenStreetMap</div>`;
+  <div class="sub" style="text-align:center;margin:22px 0 10px">GeoVisit Sales v2.9 · Peta © OpenStreetMap</div>`;
   if($('#sGal')) $('#sGal').onchange=e=>{ SET.autoGallery=e.target.checked; try{localStorage.setItem('gv_gallery',e.target.checked?'1':'0');}catch(x){} };
   $('#lo').onclick=()=>{ if(confirmBox('Keluar dari akun?')) logout(); };
 }
@@ -359,10 +393,12 @@ function renderVisits(v){
   v.innerHTML=`<div class="row between"><div><h1>Kunjungan</h1><div class="sub">${list.length} kunjungan · ${inR} dalam radius</div></div><button class="btn ghost" id="exp">${IC.dl} Excel</button></div>
    <div class="seg glass"><button class="${S.vmode==='list'?'on':''}" data-vm="list">Daftar kunjungan</button><button class="${S.vmode==='dur'?'on':''}" data-vm="dur">Durasi per bengkel</button></div>
    <div class="chips">${Object.entries(PERIODS).map(([k,l])=>`<button class="chip ${S.hist===k?'on':''}" data-h="${k}">${l}</button>`).join('')}</div>
+   ${S.hist==='today'?dayBarHTML():''}
    <select class="input" id="fs" style="margin-bottom:12px"><option value="">Semua sales</option>${salesList().map(s=>`<option value="${s.uid}" ${S.histSales===s.uid?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
    ${S.vmode==='dur'? durationHTML(list) : `<div class="list grid">${list.length? list.map(x=>visitItemHTML(x,true)).join('') : '<div class="glass card empty">Belum ada kunjungan pada periode ini.</div>'}</div>`}`;
   v.querySelectorAll('[data-vm]').forEach(b=>b.onclick=()=>{ S.vmode=b.dataset.vm; render(); });
-  v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; subscribeSupVisits(); render(); });
+  v.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ S.hist=b.dataset.h; if(S.hist==='today') S.dayOff=0; subscribeSupVisits(); render(); });
+  bindDayBar(v,()=>{ subscribeSupVisits(); render(); });
   $('#fs').onchange=e=>{ S.histSales=e.target.value; render(); };
   v.querySelectorAll('[data-vid]').forEach(x=>x.onclick=()=>openVisit(x.dataset.vid));
   $('#exp').onclick=()=>exportVisits(list);
